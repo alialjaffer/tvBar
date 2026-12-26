@@ -19,24 +19,35 @@ tvBar is a native macOS menu bar app with **Keyboard + Mouse tracking** for LG w
 - **Mac-native remote controls** — symmetrical SF Symbols D-pad, real SSAP Volume & live Mute status, Play/Pause/Rewind, and Power Off
 - **Local & resilient** — talks directly to your TV over local SSAP WebSockets (`wss://:3001` / `ws://:3000`) with automatic keepalives, wake recovery, and zero cloud dependencies
 
-## Build & Install
+## Install
 
 ```sh
-# Build build/tvBar.app
-make app
-
-# Build and run
-make run
-
-# Build and install to /Applications/tvBar.app
-make install
-
-# Regenerate AppIcon.icns from Resources/AppIcon.svg
-make icon
-
-# Uninstall
-make uninstall
+curl -fsSL https://raw.githubusercontent.com/alialjaffer/tvBar/main/install.sh | bash
 ```
+
+Or ask a coding agent, which follows [AGENTS.md](AGENTS.md):
+
+```text
+Install tvBar from https://github.com/alialjaffer/tvBar following AGENTS.md.
+```
+
+<details>
+<summary>Inspect first, manual build, updates, and uninstall</summary>
+
+`install.sh` checks what you need, clones `~/tvBar` (or `TVBAR_DIR`), and runs `make icon && make install` (or pulls updates from a clean checkout). To read it first:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alialjaffer/tvBar/main/install.sh -o install.sh && less install.sh
+bash install.sh
+```
+
+There is no signed download, so tvBar builds from source on macOS 14+ (`xcode-select --install`, clone the repo, and run `make icon && make install` to install `/Applications/tvBar.app`).
+
+**Keep the cloned folder** so tvBar can update itself. Click **Check for updates** in the footer—when a new version is available it switches to **Update** with a link to the changelog.
+
+Run `make uninstall` to remove the app.
+
+</details>
 
 ## First-Time Pairing
 
