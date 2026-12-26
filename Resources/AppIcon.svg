@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#FAF3E0"/>
+  <!-- Remote rising from bottom edge like subBar's periscope -->
+  <path d="M292 924 V420 A160 160 0 0 1 452 260 H512 A160 160 0 0 1 672 420 V924 Z" fill="#2C2C2C"/>
+  <!-- Playful cursor pointer beaming out top-right -->
+  <path d="M684 188 L836 276 L760 302 L734 378 Z" fill="#4A90E2" stroke="#4A90E2" stroke-width="24" stroke-linejoin="round"/>
+  <!-- Power button -->
+  <circle cx="408" cy="348" r="32" fill="#2E7D32"/>
+  <!-- Cute eyes + smile -->
+  <circle cx="430" cy="466" r="24" fill="#FAF3E0"/>
+  <circle cx="534" cy="466" r="24" fill="#FAF3E0"/>
+  <path d="M446 520 q36 38 72 0" fill="none" stroke="#FAF3E0" stroke-width="22" stroke-linecap="round"/>
+  <!-- Wheel -->
+  <circle cx="482" cy="708" r="108" fill="#4A90E2"/>
+  <circle cx="482" cy="708" r="46" fill="#2C2C2C"/>
+  <circle cx="482" cy="708" r="18" fill="#2E7D32"/>
+</svg>

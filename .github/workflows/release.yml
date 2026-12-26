@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag, such as v1.0.0
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  publish:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check that the commit passed its tests
+        run: |
+          commit="$(git rev-parse "$TAG^{commit}")"
+          run="$(gh run list --workflow test.yml --commit "$commit" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          passed=false
+          if [[ -n "$run" ]]; then
+            passed="$(gh run view "$run" --json jobs --jq '([.jobs[] | select(.name == "macos") | .conclusion] | length > 0 and all(. == "success"))')"
+          fi
+          if [[ "$passed" != true ]]; then
+            echo "::error::The macOS tests have not passed for $commit. When this is fixed, run this workflow again."
+            exit 1
+          fi
+
+      - name: Compare the tag with the version of the app
+        run: git show "$TAG:Resources/Info.plist" | grep -qF "<key>CFBundleShortVersionString</key><string>${TAG#v}</string>"
+
+      - name: Build universal macOS app
+        env:
+          ARCHS: "arm64 x86_64"
+        run: |
+          make icon
+          make app
+
+      - name: Package zip and checksum
+        run: |
+          artifact="tvBar-$TAG-macos.zip"
+          ditto -c -k --sequesterRsrc --keepParent build/tvBar.app "$artifact"
+          shasum -a 256 "$artifact" > "$artifact.sha256"
+
+      - name: Write the notes
+        run: ./scripts/release-notes.sh "$TAG" | tee notes.md
+
+      - name: Publish
+        run: |
+          artifact="tvBar-$TAG-macos.zip"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "tvBar $TAG" --notes-file notes.md
+            gh release upload "$TAG" "$artifact" "$artifact.sha256" --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "tvBar $TAG" --notes-file notes.md "$artifact" "$artifact.sha256"
+          fi
