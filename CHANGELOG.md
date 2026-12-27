@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- tvBar needs macOS 26 or later. Earlier versions still work on macOS 14 and 15
+
 ## v0.6.1
 
 - Added collapsible Picture & Sound presets with one-click Picture Mode pills (Cinema, Filmmaker, Game, Vivid, Standard), OLED Backlight slider, and Sound Mode picker

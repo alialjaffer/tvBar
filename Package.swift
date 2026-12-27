@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "tvBar",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("26.0")],
     products: [
         .executable(name: "tvBar", targets: ["tvBar"]),
         .executable(name: "tvbar-cli", targets: ["tvbar-cli"]),

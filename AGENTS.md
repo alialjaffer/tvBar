@@ -4,7 +4,7 @@ tvBar is a native macOS menu bar app written in Swift for controlling LG webOS T
 
 ## Install it for a user
 
-1. Check that the Mac runs macOS 14 or later: `sw_vers -productVersion`.
+1. Check that the Mac runs macOS 26 or later: `sw_vers -productVersion`.
 2. Check for the build tools: `xcode-select -p`. If that fails, ask the user to run `xcode-select --install` and to finish the installer.
 3. Read `Makefile` and the files in `scripts` before you run them, and tell the user what they do.
 4. Run `make icon && make install`. It generates `Resources/AppIcon.icns`, builds `build/tvBar.app`, replaces `/Applications/tvBar.app`, and opens it. Tell the user to keep this folder, because tvBar pulls and builds updates in it.
