@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.6.0
 
 - You can install tvBar with Homebrew: `brew install alialjaffer/tap/tvbar`
+- Added press-and-hold key repeat on D-pad navigation and Volume buttons with automatic cancellation on release or focus loss
+- Added long-press safety (~0.9s hold with progress indicator) on Power Off to prevent accidental TV shutdowns
+- Added collapsible More Keys drawer with CC, SAP, Q.Menu, Info, Guide, Channel Up/Down, Stop, Fast Forward, Color keys, and Reboot TV
+- Added Sleep Timer picker (15m, 30m, 60m, 90m, Cancel) with a live countdown pill and 1-minute on-TV toast warning before powering off
+- Added right-click Menu Bar quick-menu for Mute/Unmute, Screen Off/On, 30-minute Sleep Timer, Power Off, and Quit
+- Added Private Listening (SoundShare PCM streaming) to stream TV audio directly to your Mac's speakers or headphones with a header toggle and live status banner
 
 ## v0.5.0
 

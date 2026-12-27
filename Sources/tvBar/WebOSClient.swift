@@ -758,6 +758,8 @@ final class WebOSClient {
             request(uri: "ssap://media.controls/rewind")
         case "FASTFORWARD":
             request(uri: "ssap://media.controls/fastForward")
+        case "STOP":
+            request(uri: "ssap://media.controls/stop")
         default:
             sendPointer("type:button\nname:\(name)\n\n")
         }
@@ -871,6 +873,24 @@ final class WebOSClient {
             self.turningOffTask = nil
         }
         request(uri: "ssap://system/turnOff", payload: [:])
+    }
+
+    func showToast(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        request(
+            uri: "ssap://system.notifications/createToast",
+            payload: ["message": trimmed]
+        )
+    }
+
+    func rebootTV() {
+        request(uri: "ssap://system/reboot", payload: [:]) { [weak self] msg in
+            guard let self else { return }
+            if Self.isSSAPError(msg) {
+                self.showToast("Reboot is not supported on this TV")
+            }
+        }
     }
 
     // MARK: - Client Key Persistence

@@ -11,6 +11,9 @@ struct tvBarApp: App {
     private let powerSync: PowerSync
     private let appIcons: AppIconCache
     private let favorites: FavoriteAppsStore
+    private let sleepTimer: SleepTimer
+    private let privateListening: PrivateListening
+    private let quickMenu: StatusBarQuickMenu
     private let hotkey: GlobalHotkey
 
     init() {
@@ -23,6 +26,9 @@ struct tvBarApp: App {
         let powerSync = PowerSync()
         let appIcons = AppIconCache()
         let favorites = FavoriteAppsStore()
+        let sleepTimer = SleepTimer()
+        let privateListening = PrivateListening()
+        let quickMenu = StatusBarQuickMenu(client: client, sleepTimer: sleepTimer)
         powerSync.attach(client: client, savedTVs: savedTVs)
         let hotkey = GlobalHotkey {
             GlobalHotkey.toggleMenuBarExtra()
@@ -38,6 +44,9 @@ struct tvBarApp: App {
         self.powerSync = powerSync
         self.appIcons = appIcons
         self.favorites = favorites
+        self.sleepTimer = sleepTimer
+        self.privateListening = privateListening
+        self.quickMenu = quickMenu
         self.hotkey = hotkey
         client.connect()
         updates.start()
@@ -54,7 +63,9 @@ struct tvBarApp: App {
                 voice: voice,
                 powerSync: powerSync,
                 appIcons: appIcons,
-                favorites: favorites
+                favorites: favorites,
+                sleepTimer: sleepTimer,
+                privateListening: privateListening
             )
         } label: {
             Image(nsImage: MenuBarIcon.remote(connected: client.status == .connected))

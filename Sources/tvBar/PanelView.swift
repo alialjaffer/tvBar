@@ -16,12 +16,99 @@ final class PanelState {
     var forceTyping = false
     var showConnectionRow = false
     var showAppsAndInputs = false
+    var showMoreKeys = false
     var hoveredID: String?
     var wolMessage: String?
+
+    var repeatingCommand: String?
+    var isHoldingPowerOff = false
+    var powerHoldProgress: Double = 0
+    var powerHoldHint: String?
+
+    @ObservationIgnored private var repeatTask: Task<Void, Never>?
+    @ObservationIgnored private var powerHoldTask: Task<Void, Never>?
+    @ObservationIgnored private var powerHintTask: Task<Void, Never>?
 
     init() {
         let saved = UserDefaults.standard.double(forKey: "tvbar.sensitivity")
         self.sensitivity = saved > 0 ? saved : 1.6
+    }
+
+    func startRepeat(command: String, action: @escaping @MainActor () -> Void) {
+        guard repeatingCommand != command else { return }
+        stopRepeat()
+        repeatingCommand = command
+        action()
+        repeatTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(360))
+            while !Task.isCancelled, let self, self.repeatingCommand == command {
+                action()
+                try? await Task.sleep(for: .milliseconds(95))
+            }
+        }
+    }
+
+    func stopRepeat() {
+        repeatTask?.cancel()
+        repeatTask = nil
+        repeatingCommand = nil
+    }
+
+    func startPowerHold(onTrigger: @escaping @MainActor () -> Void) {
+        guard !isHoldingPowerOff else { return }
+        powerHoldTask?.cancel()
+        powerHintTask?.cancel()
+        powerHintTask = nil
+        powerHoldHint = nil
+        isHoldingPowerOff = true
+        powerHoldProgress = 0
+
+        let duration = 0.9
+        let step = 0.03
+        powerHoldTask = Task { @MainActor [weak self] in
+            var elapsed = 0.0
+            while !Task.isCancelled, let self, self.isHoldingPowerOff {
+                try? await Task.sleep(for: .milliseconds(30))
+                guard !Task.isCancelled, self.isHoldingPowerOff else { return }
+                elapsed += step
+                self.powerHoldProgress = min(1.0, elapsed / duration)
+                if elapsed >= duration {
+                    self.isHoldingPowerOff = false
+                    self.powerHoldProgress = 0
+                    self.powerHoldTask = nil
+                    onTrigger()
+                    return
+                }
+            }
+        }
+    }
+
+    func endPowerHold() {
+        guard isHoldingPowerOff else { return }
+        powerHoldTask?.cancel()
+        powerHoldTask = nil
+        isHoldingPowerOff = false
+        powerHoldProgress = 0
+        powerHoldHint = "Hold ~1s"
+        powerHintTask?.cancel()
+        powerHintTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled, let self else { return }
+            self.powerHoldHint = nil
+            self.powerHintTask = nil
+        }
+    }
+
+    func cancelPowerHold() {
+        powerHoldTask?.cancel()
+        powerHoldTask = nil
+        isHoldingPowerOff = false
+        powerHoldProgress = 0
+    }
+
+    func cancelAllHolds() {
+        stopRepeat()
+        cancelPowerHold()
     }
 }
 
@@ -91,6 +178,8 @@ struct PanelView: View {
     @Bindable var powerSync: PowerSync
     @Bindable var appIcons: AppIconCache
     @Bindable var favorites: FavoriteAppsStore
+    @Bindable var sleepTimer: SleepTimer
+    @Bindable var privateListening: PrivateListening
 
     private let palette = TVBarPalette.signature
 
@@ -184,6 +273,10 @@ struct PanelView: View {
                 voiceStatusBanner
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
+            if privateListening.isActive || privateListening.isConnecting || privateListening.statusMessage != nil {
+                privateListeningBanner
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             remoteControlsCard
             appsAndInputsCard
 
@@ -224,11 +317,15 @@ struct PanelView: View {
         .preferredColorScheme(.light)
         .animation(.smooth(duration: 0.18), value: ui.showConnectionRow)
         .animation(.smooth(duration: 0.18), value: ui.showAppsAndInputs)
+        .animation(.smooth(duration: 0.18), value: ui.showMoreKeys)
         .animation(.smooth(duration: 0.18), value: client.isAwaitingPin)
         .animation(.smooth(duration: 0.18), value: powerSync.isEnabled)
         .animation(.smooth(duration: 0.18), value: ui.wolMessage)
         .animation(.smooth(duration: 0.18), value: voice.isListening)
         .animation(.smooth(duration: 0.18), value: voice.statusMessage)
+        .animation(.smooth(duration: 0.18), value: privateListening.isActive)
+        .animation(.smooth(duration: 0.18), value: privateListening.isConnecting)
+        .animation(.smooth(duration: 0.18), value: privateListening.statusMessage)
         .animation(.smooth(duration: 0.18), value: updates.isAvailable)
         .animation(.smooth(duration: 0.18), value: updates.message)
         .onAppear {
@@ -252,6 +349,15 @@ struct PanelView: View {
         }
         .onChange(of: client.ip) { _, newIP in
             ui.macDraft = savedTVs.savedTV(forIP: newIP)?.macAddress ?? ""
+        }
+        .onDisappear {
+            ui.cancelAllHolds()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            ui.cancelAllHolds()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            ui.cancelAllHolds()
         }
     }
 
@@ -287,6 +393,33 @@ struct PanelView: View {
             .help("Saved TVs and scan · ⌘⇧T to toggle tvBar")
 
             Spacer()
+
+            sleepTimerMenu
+
+            Button {
+                privateListening.toggle(client: client)
+            } label: {
+                Group {
+                    if privateListening.isConnecting {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: "headphones")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                }
+                .frame(width: 26, height: 26)
+            }
+            .buttonStyle(TactileKeyButtonStyle(
+                palette: palette,
+                isHovered: ui.hoveredID == "private-listening",
+                isAccent: privateListening.isActive,
+                cornerRadius: 13
+            ))
+            .onHover { setHover("private-listening", $0) }
+            .disabled(client.status != .connected && !privateListening.isActive && !privateListening.isConnecting)
+            .help(privateListening.isActive ? "Stop Private Listening (TV audio on Mac)" : "Stream TV audio to Mac headphones (Private Listening)")
+            .accessibilityLabel(privateListening.isActive ? "Stop Private Listening" : "Start Private Listening")
 
             Button {
                 client.connect()
@@ -669,6 +802,37 @@ struct PanelView: View {
         }
     }
 
+    private var privateListeningBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "headphones")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(privateListening.isActive ? palette.good : (privateListening.isConnecting ? palette.accent : palette.mutedText))
+
+            Text(privateListening.statusMessage ?? (privateListening.isActive ? "Private Listening active" : "Connecting…"))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(privateListening.isActive ? palette.text : palette.secondaryText)
+                .lineLimit(2)
+
+            Spacer()
+
+            if privateListening.isActive || privateListening.isConnecting {
+                Button("Stop") {
+                    privateListening.stop(client: client)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(palette.critical)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(privateListening.isActive ? palette.good.opacity(0.6) : palette.border, lineWidth: 0.75)
+        )
+    }
+
     private var voiceStatusBanner: some View {
         HStack(spacing: 6) {
             Image(systemName: voice.isListening ? "waveform" : "mic")
@@ -709,11 +873,11 @@ struct PanelView: View {
                 Grid(horizontalSpacing: 5, verticalSpacing: 5) {
                     GridRow {
                         iconKey("arrow.uturn.backward", "BACK", help: "Back")
-                        iconKey("chevron.up", "UP", help: "Up")
+                        repeatableIconKey("chevron.up", "UP", help: "Up")
                         iconKey("house", "HOME", help: "Home")
                     }
                     GridRow {
-                        iconKey("chevron.left", "LEFT", help: "Left")
+                        repeatableIconKey("chevron.left", "LEFT", help: "Left")
                         Button { client.button("ENTER") } label: {
                             Text("OK")
                                 .font(.system(size: 11.5, weight: .bold))
@@ -723,11 +887,11 @@ struct PanelView: View {
                         .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "OK", isAccent: true, cornerRadius: 9))
                         .onHover { setHover("OK", $0) }
                         .help("Select / OK")
-                        iconKey("chevron.right", "RIGHT", help: "Right")
+                        repeatableIconKey("chevron.right", "RIGHT", help: "Right")
                     }
                     GridRow {
                         iconKey("gearshape", "MENU", help: "Settings")
-                        iconKey("chevron.down", "DOWN", help: "Down")
+                        repeatableIconKey("chevron.down", "DOWN", help: "Down")
                         iconKey("xmark", "EXIT", help: "Exit")
                     }
                 }
@@ -737,7 +901,7 @@ struct PanelView: View {
                 VStack(spacing: 6) {
                     // Volume segmented cluster
                     HStack(spacing: 4) {
-                        iconKey("speaker.minus.fill", "VOLUMEDOWN", help: "Volume Down")
+                        repeatableIconKey("speaker.minus.fill", "VOLUMEDOWN", help: "Volume Down")
                         Button {
                             client.button("MUTE")
                         } label: {
@@ -750,7 +914,7 @@ struct PanelView: View {
                         .onHover { setHover("MUTE", $0) }
                         .help(client.isMuted ? "Unmute" : "Mute")
                         .accessibilityLabel(client.isMuted ? "Unmute" : "Mute")
-                        iconKey("speaker.plus.fill", "VOLUMEUP", help: "Volume Up")
+                        repeatableIconKey("speaker.plus.fill", "VOLUMEUP", help: "Volume Up")
                     }
 
                     // Media segmented cluster
@@ -870,6 +1034,8 @@ struct PanelView: View {
                     .contentTransition(.numericText())
                     .frame(width: 30, alignment: .trailing)
             }
+
+            moreKeysDrawer
         }
         .padding(11)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
@@ -1129,15 +1295,7 @@ struct PanelView: View {
                 .onHover { setHover("wake", $0) }
                 .help("Send Wake-on-LAN packet to TV")
             } else {
-                Button {
-                    client.powerOff()
-                } label: {
-                    Label(client.isTurningOff ? "Turning off…" : "Power Off", systemImage: "power")
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .buttonStyle(SubtleFooterButtonStyle(color: palette.critical, hoverFill: palette.critical.opacity(0.1), isHovered: ui.hoveredID == "power"))
-                .onHover { setHover("power", $0) }
-                .disabled(client.isTurningOff)
+                powerOffHoldControl
 
                 Button {
                     client.toggleScreen()
@@ -1287,6 +1445,42 @@ struct PanelView: View {
             || lower.contains("youtu.be/")
     }
 
+    private var sleepTimerMenu: some View {
+        Menu {
+            Button("15m") { sleepTimer.start(minutes: 15, client: client) }
+            Button("30m") { sleepTimer.start(minutes: 30, client: client) }
+            Button("60m") { sleepTimer.start(minutes: 60, client: client) }
+            Button("90m") { sleepTimer.start(minutes: 90, client: client) }
+            if sleepTimer.isActive {
+                Divider()
+                Button("Cancel") { sleepTimer.cancel() }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "timer")
+                    .font(.system(size: 10.5, weight: .semibold))
+                if sleepTimer.isActive {
+                    Text(sleepTimer.formattedRemaining)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .contentTransition(.numericText())
+                }
+            }
+            .foregroundStyle(sleepTimer.isActive ? palette.accentText : palette.secondaryText)
+            .padding(.horizontal, sleepTimer.isActive ? 8 : 6)
+            .frame(height: 26)
+            .background(
+                Capsule().fill(sleepTimer.isActive ? palette.accent : palette.control)
+            )
+            .overlay(
+                Capsule().strokeBorder(sleepTimer.isActive ? Color.clear : palette.border.opacity(0.65), lineWidth: 0.75)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(sleepTimer.isActive ? "Sleep Timer active (\(sleepTimer.formattedRemaining))" : "Set TV Sleep Timer")
+        .accessibilityLabel("Sleep Timer")
+    }
+
     private var soundOutputMenu: some View {
         Menu {
             Button("TV Speaker") { client.setSoundOutput("tv_speaker") }
@@ -1309,6 +1503,197 @@ struct PanelView: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("Switch TV sound output")
+    }
+
+    private var moreKeysDrawer: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button {
+                ui.showMoreKeys.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Text("More Keys")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Spacer()
+                    Image(systemName: ui.showMoreKeys ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(palette.mutedText)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if ui.showMoreKeys {
+                VStack(spacing: 5) {
+                    HStack(spacing: 4) {
+                        labeledKey("CC", symbol: "captions.bubble", command: "CC", help: "Closed Captions")
+                        labeledKey("SAP", symbol: "speaker.wave.2.bubble", command: "SAP", help: "Audio Track / SAP")
+                        labeledKey("Q.Menu", symbol: "slider.horizontal.3", command: "QMENU", help: "Quick Settings")
+                        labeledKey("Info", symbol: "info.circle", command: "INFO", help: "Info")
+                        labeledKey("Guide", symbol: "list.bullet.rectangle", command: "GUIDE", help: "TV Guide")
+                    }
+
+                    HStack(spacing: 4) {
+                        labeledKey("CH-", symbol: "chevron.down.square", command: "CHANNELDOWN", help: "Channel Down")
+                        labeledKey("CH+", symbol: "chevron.up.square", command: "CHANNELUP", help: "Channel Up")
+                        labeledKey("Stop", symbol: "stop.fill", command: "STOP", help: "Stop")
+                        labeledKey("FF", symbol: "forward.fill", command: "FASTFORWARD", help: "Fast Forward")
+                    }
+
+                    HStack(spacing: 5) {
+                        colorKey("RED", color: Color(hex: 0xD94336), help: "Red Key")
+                        colorKey("GREEN", color: Color(hex: 0x2E8B57), help: "Green Key")
+                        colorKey("YELLOW", color: Color(hex: 0xD4A017), help: "Yellow Key")
+                        colorKey("BLUE", color: Color(hex: 0x3A7BD5), help: "Blue Key")
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            client.rebootTV()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("Reboot TV")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4.5)
+                        }
+                        .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "reboot-tv", cornerRadius: 7))
+                        .onHover { setHover("reboot-tv", $0) }
+                        .help("Reboot TV (falls back to toast if unsupported)")
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private var powerOffHoldControl: some View {
+        let isHovered = ui.hoveredID == "power"
+        let labelText: String = {
+            if client.isTurningOff { return "Turning off…" }
+            if ui.isHoldingPowerOff { return "Hold…" }
+            if let hint = ui.powerHoldHint { return hint }
+            return "Power Off"
+        }()
+
+        return Label(labelText, systemImage: "power")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(palette.critical)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isHovered || ui.isHoldingPowerOff ? palette.critical.opacity(0.1) : Color.clear)
+                        if ui.powerHoldProgress > 0 {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(palette.critical.opacity(0.24))
+                                .frame(width: geo.size.width * ui.powerHoldProgress)
+                        }
+                    }
+                }
+            )
+            .scaleEffect(ui.isHoldingPowerOff ? 0.97 : 1.0)
+            .animation(.snappy(duration: 0.12), value: ui.isHoldingPowerOff)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard !client.isTurningOff else { return }
+                        if !ui.isHoldingPowerOff {
+                            ui.startPowerHold {
+                                client.powerOff()
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        ui.endPowerHold()
+                    }
+            )
+            .onHover { setHover("power", $0) }
+            .opacity(client.isTurningOff ? 0.55 : 1.0)
+            .help("Press and hold (~0.9s) to power off TV")
+            .accessibilityLabel("Power Off (press and hold)")
+    }
+
+    private func repeatableIconKey(_ symbol: String, _ command: String, help: String) -> some View {
+        let isPressed = ui.repeatingCommand == command
+        let isHovered = ui.hoveredID == command
+        return Image(systemName: symbol)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(palette.text)
+            .frame(maxWidth: .infinity)
+            .frame(height: 29)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isHovered ? palette.controlHover : palette.control)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(palette.border.opacity(0.65), lineWidth: 0.75)
+            )
+            .scaleEffect(isPressed ? 0.96 : 1.0)
+            .animation(.snappy(duration: 0.14), value: isPressed)
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if ui.repeatingCommand != command {
+                            ui.startRepeat(command: command) {
+                                client.button(command)
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        ui.stopRepeat()
+                    }
+            )
+            .onHover { setHover(command, $0) }
+            .help("\(help) (hold to repeat)")
+            .accessibilityLabel(help)
+    }
+
+    private func labeledKey(_ title: String, symbol: String, command: String, help: String) -> some View {
+        Button {
+            client.button(command)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 24)
+        }
+        .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "more-\(command)", cornerRadius: 7))
+        .onHover { setHover("more-\(command)", $0) }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func colorKey(_ command: String, color: Color, help: String) -> some View {
+        Button {
+            client.button(command)
+        } label: {
+            Image(systemName: "circle.fill")
+                .font(.system(size: 9))
+                .foregroundStyle(color)
+                .frame(width: 26, height: 24)
+        }
+        .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "color-\(command)", cornerRadius: 7))
+        .onHover { setHover("color-\(command)", $0) }
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     private func iconKey(_ symbol: String, _ command: String, help: String) -> some View {
