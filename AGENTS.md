@@ -37,4 +37,5 @@ Run `make uninstall`. It stops `tvBar` and deletes `/Applications/tvBar.app`.
 | `Sources/MakeIcon/main.swift` | Renders `Resources/AppIcon.svg` into `AppIcon.iconset` |
 
 - Build with `scripts/swiftpm.sh`, not with `swift` directly.
+- When users can notice a change, add a line to `CHANGELOG.md` under `## Unreleased`. Write what they can do now, not what the code does. To release, rename that heading to the new version, such as `## v0.6.0`.
 - Commit with a one-line message and no AI attribution.

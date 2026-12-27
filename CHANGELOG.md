@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- You can install tvBar with Homebrew: `brew install alialjaffer/tap/tvbar`
+
 ## v0.5.0
 
 - Added OLED Screen Off / On toggle next to Power Off (with version-aware `tvpower` / `tv.power` routing) and `"Turning off…"` state
