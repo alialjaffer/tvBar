@@ -43,6 +43,7 @@ struct HeaderBarView: View {
             Text("tvBar")
                 .font(.system(size: 15, weight: .bold, design: .rounded))
                 .foregroundStyle(palette.text)
+                .fixedSize()
 
             Button {
                 ui.showConnectionRow.toggle()
@@ -66,8 +67,9 @@ struct HeaderBarView: View {
             }
             .buttonStyle(.plain)
             .help("Saved TVs and scan")
+            .layoutPriority(1)
 
-            Spacer()
+            Spacer(minLength: 0)
 
             SleepTimerMenu(client: client, sleepTimer: sleepTimer)
 

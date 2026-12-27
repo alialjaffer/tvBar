@@ -2,6 +2,8 @@
 
 The pictures use sample data. [Back to the README](../../README.md).
 
+Features marked with * depend on your TV. tvBar checks when it connects and hides what your TV doesn't offer.
+
 ## Overview & Apps
 
 <table>

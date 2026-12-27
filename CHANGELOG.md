@@ -4,7 +4,7 @@
 
 - Private Listening works: tvBar now asks for the audio in the way LG TVs expect. If v0.7.1 hid the headphones button, it comes back
 - tvBar checks what your TV offers each time it connects and hides the controls that can't work, before you try them. Click the refresh button to check again. To show them all, turn off "Hide unavailable features" in Settings
-- The "Force typing" and "Check for updates" labels no longer wrap or get cut off
+- The "Force typing" and "Check for updates" labels no longer wrap or get cut off, and the TV name has more room while the sleep timer runs
 
 ## v0.7.1
 
