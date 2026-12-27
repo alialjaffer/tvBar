@@ -85,6 +85,8 @@ struct PanelView: View {
     let updates: UpdateModel
     @Bindable var savedTVs: SavedTVStore
     @Bindable var discovery: TVDiscovery
+    @Bindable var voice: VoiceController
+    @Bindable var powerSync: PowerSync
 
     private let palette = TVBarPalette.signature
 
@@ -141,6 +143,10 @@ struct PanelView: View {
 
             trackpadCard
             textInputBar
+            if voice.isListening || !voice.transcript.isEmpty || voice.statusMessage != nil {
+                voiceStatusBanner
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
             remoteControlsCard
             appsAndInputsCard
 
@@ -177,6 +183,8 @@ struct PanelView: View {
         .animation(.smooth(duration: 0.18), value: ui.showConnectionRow)
         .animation(.smooth(duration: 0.18), value: ui.showAppsAndInputs)
         .animation(.smooth(duration: 0.18), value: ui.wolMessage)
+        .animation(.smooth(duration: 0.18), value: voice.isListening)
+        .animation(.smooth(duration: 0.18), value: voice.statusMessage)
         .animation(.smooth(duration: 0.18), value: updates.isAvailable)
         .animation(.smooth(duration: 0.18), value: updates.message)
         .onAppear {
@@ -225,7 +233,7 @@ struct PanelView: View {
                 .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.75))
             }
             .buttonStyle(.plain)
-            .help("Saved TVs and scan")
+            .help("Saved TVs and scan · ⌘⇧T to toggle tvBar")
 
             Spacer()
 
@@ -512,7 +520,50 @@ struct PanelView: View {
             .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "enter", cornerRadius: 9))
             .onHover { setHover("enter", $0) }
             .help("Send TV Enter key")
+
+            Button {
+                voice.toggleListening(client: client)
+            } label: {
+                Image(systemName: voice.isListening ? "waveform" : "mic.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 27)
+            }
+            .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "voice", isAccent: voice.isListening, cornerRadius: 9))
+            .onHover { setHover("voice", $0) }
+            .help(voice.isListening ? "Stop listening" : "Voice command or dictation (on-device)")
+            .accessibilityLabel(voice.isListening ? "Stop listening" : "Voice command or dictation")
         }
+    }
+
+    private var voiceStatusBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: voice.isListening ? "waveform" : "mic")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(voice.isListening ? palette.accent : palette.mutedText)
+
+            Text(voice.transcript.isEmpty ? (voice.statusMessage ?? "Listening…") : voice.transcript)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(voice.transcript.isEmpty ? palette.secondaryText : palette.text)
+                .lineLimit(2)
+
+            Spacer()
+
+            if voice.isListening {
+                Button("Stop") {
+                    voice.stop(commitTo: client)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(palette.accent)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(voice.isListening ? palette.accent.opacity(0.6) : palette.border, lineWidth: 0.75)
+        )
     }
 
     // MARK: - Remote Controls
@@ -591,6 +642,39 @@ struct PanelView: View {
                     .padding(.horizontal, 2)
                 }
                 .frame(width: 126)
+            }
+
+            // Live volume readout & sleep sync row
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Text("Sync with Mac sleep")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                    Toggle("", isOn: $powerSync.isEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(palette.good)
+                }
+                .help("Turn TV off when Mac sleeps and wake on Mac wake · ⌘⇧T toggles tvBar")
+
+                Spacer()
+
+                if let volume = client.volume {
+                    HStack(spacing: 3) {
+                        Image(systemName: client.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(palette.mutedText)
+                        Text("\(volume)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(client.isMuted ? palette.mutedText : palette.text)
+                            .contentTransition(.numericText())
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(palette.control))
+                    .help("Live TV volume")
+                }
             }
 
             // Smooth continuous macOS Slider (no tick marks)

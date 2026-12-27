@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0
+
+- Added live TV volume numeric readout alongside the remote controls with smooth numeric transitions
+- Added on-device voice-to-text dictation and voice commands (`play`, `pause`, `mute`, `volume up/down`, `home`, `back`, `open/launch <app>`, `power off`) via the microphone button in the quick text bar
+- Added global `Cmd+Shift+T` hotkey to toggle tvBar from anywhere (no Accessibility permissions required)
+- Added optional "Sync with Mac sleep" toggle to power off the TV on Mac sleep and send Wake-on-LAN on wake
+
 ## v0.3.0
 
 - Added Saved TVs management and automatic SSDP local network discovery to find and switch between LG webOS TVs by name
