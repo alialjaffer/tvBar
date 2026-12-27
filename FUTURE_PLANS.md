@@ -1,6 +1,6 @@
 # tvBar Future Plans
 
-A roadmap of self-contained native features, UX refinements, and engineering improvements for **tvBar**. Status below reflects `v0.7.1`.
+A roadmap of self-contained native features, UX refinements, and engineering improvements for **tvBar**. Status below reflects `v0.7.2`.
 
 All items are scoped to tvBar's core constraints:
 - **macOS 26+ & Swift 6** (`@Observable`, SwiftUI in an AppKit menu bar panel). `Package.swift` and `Info.plist` require macOS 26 since v0.7.0, so new work may use macOS 26 APIs
@@ -49,6 +49,10 @@ All items are scoped to tvBar's core constraints:
 - Voice through `DictationTranscriber`, which works with Siri and Dictation off, plus spoken volume amounts
 - Wake TV in standby, the Screen Off permission, and controls that hide when a TV refuses them
 - Local control server port fallback. Scenes removed
+
+### v0.7.2
+- Private Listening through the audio request LG TVs accept (`PrivateListening`)
+- Feature checks on connect (`TVFeature`, `FeatureAvailability`) that hide what the TV does not offer, with a toggle in Settings
 
 ---
 

@@ -14,7 +14,7 @@ The pictures use sample data. [Back to the README](../../README.md).
     <td width="50%"><img src="features/picture-and-keys.webp" alt="Picture presets and every extra key"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="features/scenes-and-palette.webp" alt="Search with Cmd+K"></td>
+    <td width="50%"><img src="features/scenes-and-palette.webp" alt="Search everything with Cmd+K"></td>
     <td width="50%"><img src="features/saved-tvs.webp" alt="Find TVs automatically and wake them"></td>
   </tr>
 </table>

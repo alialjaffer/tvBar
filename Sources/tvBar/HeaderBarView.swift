@@ -71,7 +71,7 @@ struct HeaderBarView: View {
 
             SleepTimerMenu(client: client, sleepTimer: sleepTimer)
 
-            if !client.refusedFeatures.contains(.privateListening) {
+            if client.features.shows(.privateListening) {
                 Button {
                     privateListening.toggle(client: client)
                 } label: {
@@ -119,7 +119,7 @@ struct HeaderBarView: View {
             }
             .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "reconnect", cornerRadius: 13))
             .onHover { ui.setHover("reconnect", $0) }
-            .help("Reconnect to TV")
+            .help("Reconnect and check which features your TV offers")
         }
     }
 }

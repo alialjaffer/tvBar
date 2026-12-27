@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsPopoverView: View {
     let client: WebOSClient
+    @Bindable var features: FeatureAvailability
     @Bindable var ui: PanelState
     @Bindable var powerSync: PowerSync
     @Bindable var hotkey: GlobalHotkey
@@ -17,6 +18,11 @@ struct SettingsPopoverView: View {
         return activePort == localControl.port
             ? "Listening on 127.0.0.1:\(activePort) · tvbar:// enabled"
             : "Listening on 127.0.0.1:\(activePort) · \(localControl.port) was in use"
+    }
+
+    private var hiddenFeatures: String? {
+        guard features.hidesUnavailable, !features.unavailable.isEmpty else { return nil }
+        return features.unavailable.map(\.title).sorted().joined(separator: ", ")
     }
 
     var body: some View {
@@ -111,6 +117,27 @@ struct SettingsPopoverView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            HStack(spacing: 6) {
+                Text("Hide unavailable features")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                Spacer()
+                Toggle("", isOn: $features.hidesUnavailable)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(palette.good)
+            }
+            .help("Hide the controls your TV doesn't offer to apps. tvBar checks when it connects. Click the refresh button to check again")
+
+            if let hiddenFeatures {
+                Text("Hidden for this TV: \(hiddenFeatures)")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(palette.mutedText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             // Debug Logging
             HStack(spacing: 6) {
                 Text("Debug logging")
@@ -135,7 +162,7 @@ struct SettingsPopoverView: View {
             .help("Write redacted diagnostics to ~/Library/Logs/tvBar/tvbar.log")
 
             // Display controls. Picture Mode and Backlight live in the Picture & Sound card.
-            if client.status == .connected, !client.refusedFeatures.contains(.settings) {
+            if client.status == .connected, client.features.shows(.settings) {
                 Divider().overlay(palette.border.opacity(0.6))
                 Text("Display")
                     .font(.system(size: 10.5, weight: .semibold))

@@ -20,8 +20,8 @@ final class TVIdentityCoordinator {
                 savedTVs.clearIdentity(id: tv.id)
             }
         }
-        client.onFeatureRefused = { [savedTVs] ip, feature in
-            savedTVs.markRefused(feature, forIP: ip)
+        client.onAvailabilityChanged = { [savedTVs] ip, unavailable in
+            savedTVs.updateRefusedFeatures(unavailable, forIP: ip)
         }
         client.onConnected = { [weak self] ip in
             self?.recordConnection(ip: ip)
@@ -30,7 +30,7 @@ final class TVIdentityCoordinator {
 
     private func recordConnection(ip: String) {
         savedTVs.markConnected(ip: ip)
-        client.refusedFeatures = savedTVs.savedTV(forIP: ip)?.refusedFeatures ?? []
+        client.features.restore(savedTVs.savedTV(forIP: ip)?.refusedFeatures ?? [])
         client.fetchNetworkInfo { [weak self] info in
             guard let self else { return }
             if let mac = info.macAddress {

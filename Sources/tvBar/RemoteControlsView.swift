@@ -86,7 +86,8 @@ struct RemoteControlsView: View {
                         Text("Force typing")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.secondaryText)
-                        Spacer()
+                            .fixedSize()
+                        Spacer(minLength: 0)
                         Toggle("", isOn: $ui.forceTyping)
                             .labelsHidden()
                             .toggleStyle(.switch)
@@ -101,7 +102,9 @@ struct RemoteControlsView: View {
 
             // Volume slider / AVR fallback & sound output picker
             HStack(spacing: 8) {
-                soundOutputMenu
+                if client.features.shows(.soundOutput) {
+                    soundOutputMenu
+                }
 
                 if client.volume != nil {
                     Slider(value: volumeBinding, in: 0...100, onEditingChanged: { editing in

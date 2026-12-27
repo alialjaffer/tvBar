@@ -64,14 +64,6 @@ struct CommandPaletteView: View {
                 client.button("MUTE")
             },
             CommandAction(
-                id: "act.screen",
-                title: client.isScreenOff ? "Turn Screen On" : "Turn Screen Off",
-                subtitle: "Sound keeps playing",
-                symbol: client.isScreenOff ? "tv" : "tv.slash"
-            ) {
-                client.toggleScreen()
-            },
-            CommandAction(
                 id: "act.sleep-30",
                 title: sleepTimer.isActive ? "Cancel Sleep Timer" : "Sleep Timer 30m",
                 subtitle: "Timer",
@@ -101,7 +93,20 @@ struct CommandPaletteView: View {
             },
         ]
 
-        if !client.refusedFeatures.contains(.privateListening) {
+        if client.features.shows(.screenOff) {
+            items.append(
+                CommandAction(
+                    id: "act.screen",
+                    title: client.isScreenOff ? "Turn Screen On" : "Turn Screen Off",
+                    subtitle: "Sound keeps playing",
+                    symbol: client.isScreenOff ? "tv" : "tv.slash"
+                ) {
+                    client.toggleScreen()
+                }
+            )
+        }
+
+        if client.features.shows(.privateListening) {
             items.append(
                 CommandAction(
                     id: "act.private-listening",

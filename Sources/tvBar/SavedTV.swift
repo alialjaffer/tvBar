@@ -258,9 +258,9 @@ final class SavedTVStore {
         }
     }
 
-    func markRefused(_ feature: TVFeature, forIP ip: String) {
+    func updateRefusedFeatures(_ features: Set<TVFeature>, forIP ip: String) {
         guard let index = savedTVs.firstIndex(where: { $0.ip == ip }) else { return }
-        savedTVs[index].refusedFeatures.insert(feature)
+        savedTVs[index].refusedFeatures = features
         save()
     }
 

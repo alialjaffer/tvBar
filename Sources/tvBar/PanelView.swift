@@ -316,7 +316,7 @@ struct PanelView: View {
             }
 
             if ui.showSettings {
-                SettingsPopoverView(client: client, ui: ui, powerSync: powerSync, hotkey: hotkey, localControl: localControl)
+                SettingsPopoverView(client: client, features: client.features, ui: ui, powerSync: powerSync, hotkey: hotkey, localControl: localControl)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
@@ -358,7 +358,7 @@ struct PanelView: View {
 
             CommandPaletteButton(ui: ui)
 
-            if !client.refusedFeatures.contains(.settings) {
+            if client.features.shows(.settings) {
                 PictureAndSoundView(client: client, ui: ui)
             }
 
@@ -724,20 +724,22 @@ struct PanelView: View {
             } else {
                 PowerOffHoldControl(client: client, ui: ui)
 
-                Button {
-                    client.toggleScreen()
-                } label: {
-                    Image(systemName: client.isScreenOff ? "tv" : "tv.slash")
-                        .font(.system(size: 11.5, weight: .medium))
+                if client.features.shows(.screenOff) {
+                    Button {
+                        client.toggleScreen()
+                    } label: {
+                        Image(systemName: client.isScreenOff ? "tv" : "tv.slash")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(SubtleFooterButtonStyle(color: client.isScreenOff ? palette.accent : palette.secondaryText, hoverFill: palette.control, isHovered: ui.hoveredID == "screen-off"))
+                    .onHover { ui.setHover("screen-off", $0) }
+                    .disabled(client.status != .connected || client.isTurningOff)
+                    .help(client.isScreenOff ? "Turn TV screen back on" : "Turn TV screen off (sound keeps playing)")
+                    .accessibilityLabel(client.isScreenOff ? "Turn screen on" : "Turn screen off")
                 }
-                .buttonStyle(SubtleFooterButtonStyle(color: client.isScreenOff ? palette.accent : palette.secondaryText, hoverFill: palette.control, isHovered: ui.hoveredID == "screen-off"))
-                .onHover { ui.setHover("screen-off", $0) }
-                .disabled(client.status != .connected || client.isTurningOff)
-                .help(client.isScreenOff ? "Turn TV screen back on" : "Turn TV screen off (sound keeps playing)")
-                .accessibilityLabel(client.isScreenOff ? "Turn screen on" : "Turn screen off")
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             if updates.activity == .installing {
                 HStack(spacing: 5) {
@@ -765,6 +767,7 @@ struct PanelView: View {
                 } label: {
                     Text(updates.activity == .checking ? "Checking…" : "Check for updates")
                         .font(.system(size: 11, weight: .medium))
+                        .fixedSize()
                 }
                 .buttonStyle(SubtleFooterButtonStyle(color: palette.secondaryText, hoverFill: palette.control, isHovered: ui.hoveredID == "update"))
                 .onHover { ui.setHover("update", $0) }

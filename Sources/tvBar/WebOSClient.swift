@@ -127,9 +127,9 @@ final class WebOSClient {
     var expectedFingerprintForIP: ((String) -> String?)?
     var onFingerprintObserved: ((String, String) -> Void)?
     var onConnected: ((String) -> Void)?
-    var onFeatureRefused: ((String, TVFeature) -> Void)?
+    var onAvailabilityChanged: ((String, Set<TVFeature>) -> Void)?
     var wakeOnWiFiDisabled = false
-    var refusedFeatures: Set<TVFeature> = []
+    let features: FeatureAvailability
     private(set) var notice: String?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var confirmedSettings = ConfirmedSettings()
@@ -168,7 +168,8 @@ final class WebOSClient {
     private var lastObservedFingerprint: String?
     private var activeConnectIP = ""
 
-    init() {
+    init(features: FeatureAvailability = FeatureAvailability()) {
+        self.features = features
         self.ip = UserDefaults.standard.string(forKey: "tvbar.lastIP") ?? ""
     }
 
@@ -584,6 +585,7 @@ final class WebOSClient {
             subscribePowerState()
             startKeepalive(generation: gen)
             onConnected?(ip)
+            checkFeatures()
             return
         }
 
@@ -1143,9 +1145,28 @@ final class WebOSClient {
     }
 
     func markRefused(_ feature: TVFeature) {
-        refusedFeatures.insert(feature)
-        onFeatureRefused?(ip, feature)
+        setFeature(feature, isAvailable: false)
         showNotice(feature.refusalNotice)
+    }
+
+    private func checkFeatures() {
+        for feature in TVFeature.allCases {
+            feature.check(
+                clientKey: clientKey ?? "",
+                send: { [weak self] uri, payload, completion in
+                    self?.request(uri: uri, payload: payload, completion: completion)
+                },
+                report: { [weak self] isAvailable in
+                    self?.setFeature(feature, isAvailable: isAvailable)
+                }
+            )
+        }
+    }
+
+    private func setFeature(_ feature: TVFeature, isAvailable: Bool) {
+        guard features.set(feature, isAvailable: isAvailable) else { return }
+        DiagnosticsLog.log("features", "\(feature.title) available=\(isAvailable)")
+        onAvailabilityChanged?(ip, features.unavailable)
     }
 
     nonisolated static func isPermissionError(_ msg: [String: Any]) -> Bool {

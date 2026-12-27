@@ -49,14 +49,13 @@ struct TVIdentityCoordinatorTests {
         let client = WebOSClient()
         let coordinator = TVIdentityCoordinator(client: client, savedTVs: store)
 
-        client.onFeatureRefused?("192.168.1.10", .settings)
-        client.onFeatureRefused?("192.168.1.10", .privateListening)
+        client.onAvailabilityChanged?("192.168.1.10", [.settings, .privateListening])
         #expect(SavedTVStore(defaults: defaults).savedTV(forIP: "192.168.1.10")?.refusedFeatures == [.settings, .privateListening])
         client.onConnected?("192.168.1.10")
-        #expect(client.refusedFeatures == [.settings, .privateListening])
+        #expect(client.features.unavailable == [.settings, .privateListening])
         client.onForgetIdentity?("192.168.1.10")
         client.onConnected?("192.168.1.10")
-        #expect(client.refusedFeatures.isEmpty)
+        #expect(client.features.unavailable.isEmpty)
         _ = coordinator
     }
 

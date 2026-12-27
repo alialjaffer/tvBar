@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.7.2
 
 - Private Listening works: tvBar now asks for the audio in the way LG TVs expect. If v0.7.1 hid the headphones button, it comes back
+- tvBar checks what your TV offers each time it connects and hides the controls that can't work, before you try them. Click the refresh button to check again. To show them all, turn off "Hide unavailable features" in Settings
+- The "Force typing" and "Check for updates" labels no longer wrap or get cut off
 
 ## v0.7.1
 
@@ -44,7 +46,7 @@
 - Made Mac sleep sync dark-wake and reboot-safe: TV wake now triggers on display wake (`screensDidWakeNotification`) instead of background Power Nap dark wakes, and shutdown/reboot (`willPowerOffNotification`) cancels sleep sync cleanly
 
 ![Picture presets and every extra key](https://raw.githubusercontent.com/alialjaffer/tvBar/main/docs/screenshots/features/picture-and-keys.webp)
-![Run scenes or search with Cmd+K](https://raw.githubusercontent.com/alialjaffer/tvBar/main/docs/screenshots/features/scenes-and-palette.webp)
+![Search everything with Cmd+K](https://raw.githubusercontent.com/alialjaffer/tvBar/main/docs/screenshots/features/scenes-and-palette.webp)
 
 ## v0.6.0
 

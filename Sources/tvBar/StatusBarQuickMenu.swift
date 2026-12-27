@@ -25,11 +25,13 @@ final class StatusBarQuickMenu: NSObject {
         muteItem.isEnabled = isConnected
         menu.addItem(muteItem)
 
-        let screenTitle = (client?.isScreenOff == true) ? "Screen On" : "Screen Off"
-        let screenItem = NSMenuItem(title: screenTitle, action: #selector(toggleScreen), keyEquivalent: "")
-        screenItem.target = self
-        screenItem.isEnabled = isConnected
-        menu.addItem(screenItem)
+        if client?.features.shows(.screenOff) != false {
+            let screenTitle = (client?.isScreenOff == true) ? "Screen On" : "Screen Off"
+            let screenItem = NSMenuItem(title: screenTitle, action: #selector(toggleScreen), keyEquivalent: "")
+            screenItem.target = self
+            screenItem.isEnabled = isConnected
+            menu.addItem(screenItem)
+        }
 
         if let sleepTimer, sleepTimer.isActive {
             let cancelTimerItem = NSMenuItem(
