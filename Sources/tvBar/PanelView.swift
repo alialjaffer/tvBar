@@ -7,6 +7,8 @@ import SwiftUI
 final class PanelState {
     var isCaptured = false
     var ipDraft = ""
+    var pinDraft = ""
+    var macDraft = ""
     var pasteText = ""
     var sensitivity: Double {
         didSet { UserDefaults.standard.set(sensitivity, forKey: "tvbar.sensitivity") }
@@ -87,6 +89,8 @@ struct PanelView: View {
     @Bindable var discovery: TVDiscovery
     @Bindable var voice: VoiceController
     @Bindable var powerSync: PowerSync
+    @Bindable var appIcons: AppIconCache
+    @Bindable var favorites: FavoriteAppsStore
 
     private let palette = TVBarPalette.signature
 
@@ -104,7 +108,40 @@ struct PanelView: View {
     }
 
     private var currentSavedTV: SavedTV? {
-        savedTVs.savedTVs.first(where: { $0.ip == client.ip })
+        savedTVs.savedTV(forIP: client.ip)
+    }
+
+    private var currentMacInputId: String? {
+        guard let id = currentSavedTV?.macInputId, !id.isEmpty else { return nil }
+        return id
+    }
+
+    private var volumeBinding: Binding<Double> {
+        Binding(
+            get: { Double(client.volume ?? 0) },
+            set: { client.setVolume(Int($0.rounded())) }
+        )
+    }
+
+    private var soundOutputSymbol: String {
+        let out = (client.soundOutput ?? "").lowercased()
+        if out.contains("headphone") { return "headphones" }
+        if out.contains("arc") || out.contains("optical") || out.contains("bt") || out.contains("external") || out.contains("soundbar") {
+            return "hifispeaker"
+        }
+        return "speaker.wave.2"
+    }
+
+    private var soundOutputLabel: String {
+        let out = (client.soundOutput ?? "").lowercased()
+        switch out {
+        case "tv_speaker": return "TV"
+        case "external_arc": return "ARC"
+        case "external_optical": return "Optical"
+        case "bt_soundbar": return "BT"
+        case "headphone": return "HP"
+        default: return "Audio"
+        }
     }
 
     private var currentHeaderTitle: String {
@@ -156,11 +193,16 @@ struct PanelView: View {
             }
 
             if let msg = ui.wolMessage {
-                Text(msg)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(msg.hasPrefix("Failed") ? palette.critical : palette.good)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(msg)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(msg.hasPrefix("Failed") ? palette.critical : palette.good)
+                    Text("Enable Mobile TV On in TV Settings if Wake fails")
+                        .font(.system(size: 10))
+                        .foregroundStyle(palette.mutedText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity)
             }
 
             if let msg = updates.message {
@@ -177,11 +219,13 @@ struct PanelView: View {
             footerBar
         }
         .padding(14)
-        .frame(width: 332)
+        .frame(width: 340)
         .background(palette.background)
         .preferredColorScheme(.light)
         .animation(.smooth(duration: 0.18), value: ui.showConnectionRow)
         .animation(.smooth(duration: 0.18), value: ui.showAppsAndInputs)
+        .animation(.smooth(duration: 0.18), value: client.isAwaitingPin)
+        .animation(.smooth(duration: 0.18), value: powerSync.isEnabled)
         .animation(.smooth(duration: 0.18), value: ui.wolMessage)
         .animation(.smooth(duration: 0.18), value: voice.isListening)
         .animation(.smooth(duration: 0.18), value: voice.statusMessage)
@@ -191,6 +235,9 @@ struct PanelView: View {
             if ui.ipDraft.isEmpty {
                 ui.ipDraft = client.ip
             }
+            if ui.macDraft.isEmpty, let mac = currentSavedTV?.macAddress {
+                ui.macDraft = mac
+            }
             client.ensureConnected()
             if client.status == .connected {
                 recordConnectionAndLookupMAC(ip: client.ip)
@@ -199,8 +246,12 @@ struct PanelView: View {
         .onChange(of: client.status) { _, newStatus in
             if newStatus == .connected {
                 ui.wolMessage = nil
+                ui.pinDraft = ""
                 recordConnectionAndLookupMAC(ip: client.ip)
             }
+        }
+        .onChange(of: client.ip) { _, newIP in
+            ui.macDraft = savedTVs.savedTV(forIP: newIP)?.macAddress ?? ""
         }
     }
 
@@ -321,6 +372,79 @@ struct PanelView: View {
                 }
                 .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "connect", isAccent: true, cornerRadius: 8))
                 .onHover { setHover("connect", $0) }
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    let target = ui.ipDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    client.connectWithPIN(to: target.isEmpty ? nil : target)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("Pair with PIN")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "pair-pin", cornerRadius: 7))
+                .onHover { setHover("pair-pin", $0) }
+                .help("Pair using an on-screen 8-digit PIN instead of prompt")
+
+                Spacer()
+            }
+
+            if client.isAwaitingPin {
+                HStack(spacing: 6) {
+                    TextField("Enter TV PIN", text: $ui.pinDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(palette.text)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.background))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.accent.opacity(0.6), lineWidth: 0.9))
+                        .onSubmit { submitPairingPIN() }
+
+                    Button(action: submitPairingPIN) {
+                        Text("Submit")
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                    }
+                    .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "submit-pin", isAccent: true, cornerRadius: 8))
+                    .onHover { setHover("submit-pin", $0) }
+                }
+            }
+
+            if currentSavedTV != nil {
+                HStack(spacing: 6) {
+                    Text("MAC")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.mutedText)
+                        .frame(width: 28, alignment: .leading)
+
+                    TextField("AA:BB:CC:DD:EE:FF", text: $ui.macDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(palette.text)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4.5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.background))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
+                        .onSubmit { saveManualMAC() }
+
+                    Button(action: saveManualMAC) {
+                        Text("Save")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                    }
+                    .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "save-mac", cornerRadius: 7))
+                    .onHover { setHover("save-mac", $0) }
+                    .help("Save MAC address for Wake-on-LAN")
+                }
             }
         }
         .padding(9)
@@ -512,6 +636,16 @@ struct PanelView: View {
             .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "send", isAccent: true, cornerRadius: 9))
             .onHover { setHover("send", $0) }
 
+            Button(action: sendURLToTV) {
+                Image(systemName: "link")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 27)
+            }
+            .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "link", cornerRadius: 9))
+            .onHover { setHover("link", $0) }
+            .help("Open URL from text box or clipboard on TV (supports YouTube links)")
+            .accessibilityLabel("Open URL on TV")
+
             Button { client.sendEnterKey() } label: {
                 Image(systemName: "return")
                     .font(.system(size: 11, weight: .semibold))
@@ -644,36 +778,81 @@ struct PanelView: View {
                 .frame(width: 126)
             }
 
-            // Live volume readout & sleep sync row
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
+            // Volume slider / AVR fallback & sound output picker
+            HStack(spacing: 8) {
+                soundOutputMenu
+
+                if client.volume != nil {
+                    Slider(value: volumeBinding, in: 0...100)
+                        .tint(palette.accent)
+                        .controlSize(.small)
+                        .disabled(client.isMuted)
+                    Text("\(client.volume ?? 0)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(client.isMuted ? palette.mutedText : palette.text)
+                        .contentTransition(.numericText())
+                        .frame(width: 26, alignment: .trailing)
+                } else if client.isExternalAudio {
+                    Text("AVR / External")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(palette.control))
+                    Spacer()
+                } else {
+                    Text("Volume unavailable")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.mutedText)
+                    Spacer()
+                }
+            }
+
+            // Sleep sync row + safety guards
+            VStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Text("Sync with Mac sleep")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
+                    Spacer()
                     Toggle("", isOn: $powerSync.isEnabled)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.mini)
                         .tint(palette.good)
                 }
-                .help("Turn TV off when Mac sleeps and wake on Mac wake · ⌘⇧T toggles tvBar")
+                .help("Turn TV off when Mac sleeps and wake on Mac wake")
 
-                Spacer()
+                if powerSync.isEnabled {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 4) {
+                            Text("Only sleep on Mac input")
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.mutedText)
+                                .lineLimit(1)
+                            Toggle("", isOn: $powerSync.onlySleepOnMacInput)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                                .tint(palette.good)
+                        }
 
-                if let volume = client.volume {
-                    HStack(spacing: 3) {
-                        Image(systemName: client.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(palette.mutedText)
-                        Text("\(volume)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(client.isMuted ? palette.mutedText : palette.text)
-                            .contentTransition(.numericText())
+                        Spacer()
+
+                        HStack(spacing: 4) {
+                            Text("Switch on wake")
+                                .font(.system(size: 10))
+                                .foregroundStyle(palette.mutedText)
+                                .lineLimit(1)
+                            Toggle("", isOn: $powerSync.switchToMacOnWake)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                                .tint(palette.good)
+                        }
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(palette.control))
-                    .help("Live TV volume")
+                    .padding(.leading, 4)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
 
@@ -700,37 +879,67 @@ struct PanelView: View {
     // MARK: - Apps & Inputs
 
     private var appsAndInputsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                ui.showAppsAndInputs.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text("Apps & Inputs")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(palette.text)
+        let isOffline = client.status != .connected
+        let orderedApps = favorites.ordered(client.apps)
 
-                    if let active = activeForegroundLabel {
-                        Text(active)
-                            .font(.system(size: 10, weight: .medium))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    ui.showAppsAndInputs.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.accent)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(palette.accent.opacity(0.12)))
+                        Text("Apps & Inputs")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.text)
+
+                        if let active = activeForegroundLabel {
+                            Text(active)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(palette.accent)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(palette.accent.opacity(0.12)))
+                        }
+
+                        Spacer()
                     }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
-                    Spacer()
+                if let macInputId = currentMacInputId {
+                    Button {
+                        client.switchInput(macInputId)
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "desktopcomputer")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("Mac")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                    }
+                    .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "mac-input", cornerRadius: 7))
+                    .onHover { setHover("mac-input", $0) }
+                    .disabled(isOffline)
+                    .opacity(isOffline ? 0.45 : 1.0)
+                    .help("Switch TV to designated Mac HDMI input")
+                }
 
+                Button {
+                    ui.showAppsAndInputs.toggle()
+                } label: {
                     Image(systemName: ui.showAppsAndInputs ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.mutedText)
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             if ui.showAppsAndInputs {
                 if client.inputs.isEmpty && client.apps.isEmpty {
@@ -739,80 +948,119 @@ struct PanelView: View {
                         .foregroundStyle(palette.mutedText)
                         .padding(.vertical, 2)
                 } else {
-                    if !client.inputs.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("Inputs", systemImage: "cable.connector")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.mutedText)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !client.inputs.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("Inputs", systemImage: "cable.connector")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(palette.mutedText)
 
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(client.inputs) { input in
-                                        let isActive = client.foregroundAppId == input.appId
-                                        let hoverKey = "input-\(input.id)"
-                                        Button {
-                                            client.switchInput(input.id)
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                if input.connected {
-                                                    Circle()
-                                                        .fill(isActive ? palette.accentText : palette.good)
-                                                        .frame(width: 5.5, height: 5.5)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 5) {
+                                        ForEach(client.inputs) { input in
+                                            let isActive = client.foregroundAppId == input.appId
+                                            let isMacInput = currentMacInputId == input.id
+                                            let hoverKey = "input-\(input.id)"
+                                            Button {
+                                                client.switchInput(input.id)
+                                            } label: {
+                                                HStack(spacing: 4) {
+                                                    if isMacInput {
+                                                        Image(systemName: "desktopcomputer")
+                                                            .font(.system(size: 9, weight: .semibold))
+                                                    } else if input.connected {
+                                                        Circle()
+                                                            .fill(isActive ? palette.accentText : palette.good)
+                                                            .frame(width: 5.5, height: 5.5)
+                                                    }
+                                                    Text(input.label)
+                                                        .font(.system(size: 11, weight: .semibold))
+                                                        .lineLimit(1)
                                                 }
-                                                Text(input.label)
-                                                    .font(.system(size: 11, weight: .semibold))
-                                                    .lineLimit(1)
-                                            }
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 5)
-                                        }
-                                        .buttonStyle(TactileKeyButtonStyle(
-                                            palette: palette,
-                                            isHovered: ui.hoveredID == hoverKey,
-                                            isAccent: isActive,
-                                            cornerRadius: 8
-                                        ))
-                                        .onHover { setHover(hoverKey, $0) }
-                                        .help("Switch to \(input.label)")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !client.apps.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("Apps", systemImage: "square.grid.3x3")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.mutedText)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 5) {
-                                    ForEach(client.apps) { app in
-                                        let isActive = client.foregroundAppId == app.id
-                                        let hoverKey = "app-\(app.id)"
-                                        Button {
-                                            client.launchApp(app.id)
-                                        } label: {
-                                            Text(app.title)
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .lineLimit(1)
                                                 .padding(.horizontal, 9)
                                                 .padding(.vertical, 5)
+                                            }
+                                            .buttonStyle(TactileKeyButtonStyle(
+                                                palette: palette,
+                                                isHovered: ui.hoveredID == hoverKey,
+                                                isAccent: isActive,
+                                                cornerRadius: 8
+                                            ))
+                                            .onHover { setHover(hoverKey, $0) }
+                                            .contextMenu {
+                                                if isMacInput {
+                                                    Button("Clear Mac Input") {
+                                                        savedTVs.updateMacInput(nil, forIP: client.ip)
+                                                    }
+                                                } else {
+                                                    Button("Set as Mac Input") {
+                                                        savedTVs.updateMacInput(input.id, forIP: client.ip)
+                                                    }
+                                                }
+                                            }
+                                            .help("Switch to \(input.label) · Right-click to set as Mac input")
                                         }
-                                        .buttonStyle(TactileKeyButtonStyle(
-                                            palette: palette,
-                                            isHovered: ui.hoveredID == hoverKey,
-                                            isAccent: isActive,
-                                            cornerRadius: 8
-                                        ))
-                                        .onHover { setHover(hoverKey, $0) }
-                                        .help("Launch \(app.title)")
+                                    }
+                                }
+                            }
+                        }
+
+                        if !orderedApps.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("Apps", systemImage: "square.grid.3x3")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(palette.mutedText)
+
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 5) {
+                                        ForEach(orderedApps) { app in
+                                            let isActive = client.foregroundAppId == app.id
+                                            let isPinned = favorites.isPinned(app.id)
+                                            let hoverKey = "app-\(app.id)"
+                                            Button {
+                                                client.launchApp(app.id)
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    if let icon = appIcons.image(for: app.iconURL) {
+                                                        Image(nsImage: icon)
+                                                            .resizable()
+                                                            .aspectRatio(contentMode: .fill)
+                                                            .frame(width: 14, height: 14)
+                                                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                                                    }
+                                                    Text(app.title)
+                                                        .font(.system(size: 11, weight: .semibold))
+                                                        .lineLimit(1)
+                                                    if isPinned {
+                                                        Image(systemName: "pin.fill")
+                                                            .font(.system(size: 8, weight: .semibold))
+                                                            .foregroundStyle(isActive ? palette.accentText.opacity(0.85) : palette.accent)
+                                                    }
+                                                }
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                            }
+                                            .buttonStyle(TactileKeyButtonStyle(
+                                                palette: palette,
+                                                isHovered: ui.hoveredID == hoverKey,
+                                                isAccent: isActive,
+                                                cornerRadius: 8
+                                            ))
+                                            .onHover { setHover(hoverKey, $0) }
+                                            .contextMenu {
+                                                Button(isPinned ? "Unpin Favorite" : "Pin to Front") {
+                                                    favorites.togglePin(app.id)
+                                                }
+                                            }
+                                            .help("Launch \(app.title) · Right-click to pin")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    .opacity(isOffline ? 0.45 : 1.0)
+                    .disabled(isOffline)
                 }
             }
         }
@@ -884,11 +1132,24 @@ struct PanelView: View {
                 Button {
                     client.powerOff()
                 } label: {
-                    Label("Power Off", systemImage: "power")
+                    Label(client.isTurningOff ? "Turning off…" : "Power Off", systemImage: "power")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .buttonStyle(SubtleFooterButtonStyle(color: palette.critical, hoverFill: palette.critical.opacity(0.1), isHovered: ui.hoveredID == "power"))
                 .onHover { setHover("power", $0) }
+                .disabled(client.isTurningOff)
+
+                Button {
+                    client.toggleScreen()
+                } label: {
+                    Image(systemName: client.isScreenOff ? "sun.max.fill" : "moon.zzz.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(SubtleFooterButtonStyle(color: client.isScreenOff ? palette.accent : palette.secondaryText, hoverFill: palette.control, isHovered: ui.hoveredID == "screen-off"))
+                .onHover { setHover("screen-off", $0) }
+                .disabled(client.status != .connected || client.isTurningOff)
+                .help(client.isScreenOff ? "Turn TV screen back on" : "Turn TV screen off (OLED blanking)")
+                .accessibilityLabel(client.isScreenOff ? "Turn screen on" : "Turn screen off")
             }
 
             Spacer()
@@ -953,18 +1214,34 @@ struct PanelView: View {
         ui.showConnectionRow = false
     }
 
+    private func submitPairingPIN() {
+        let trimmed = ui.pinDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        client.submitPIN(trimmed)
+        ui.pinDraft = ""
+    }
+
+    private func saveManualMAC() {
+        let trimmed = ui.macDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        savedTVs.updateMAC(trimmed, forIP: client.ip)
+    }
+
     private func recordConnectionAndLookupMAC(ip: String) {
         guard !ip.isEmpty else { return }
         savedTVs.markConnected(ip: ip)
         Task {
             if let mac = await WakeOnLAN.lookupMAC(forIP: ip) {
                 savedTVs.updateMAC(mac, forIP: ip)
+                if ui.macDraft.isEmpty {
+                    ui.macDraft = mac
+                }
             }
         }
     }
 
     private func wakeTV(mac: String) {
-        let sent = WakeOnLAN.send(macAddress: mac)
+        let sent = WakeOnLAN.send(macAddress: mac, ip: client.ip)
         ui.wolMessage = sent ? "Wake packet sent — connecting…" : "Failed to send Wake-on-LAN packet."
         if sent {
             Task {
@@ -986,6 +1263,52 @@ struct PanelView: View {
         guard !ui.pasteText.isEmpty else { return }
         client.insertText(ui.pasteText)
         ui.pasteText = ""
+    }
+
+    private func sendURLToTV() {
+        let draft = ui.pasteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if looksLikeURL(draft) {
+            client.openURL(draft)
+            ui.pasteText = ""
+            return
+        }
+        if let clip = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !clip.isEmpty {
+            client.openURL(clip)
+        }
+    }
+
+    private func looksLikeURL(_ s: String) -> Bool {
+        let lower = s.lowercased()
+        return lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("www.")
+            || lower.contains("youtube.com/")
+            || lower.contains("youtu.be/")
+    }
+
+    private var soundOutputMenu: some View {
+        Menu {
+            Button("TV Speaker") { client.setSoundOutput("tv_speaker") }
+            Button("HDMI ARC") { client.setSoundOutput("external_arc") }
+            Button("Optical") { client.setSoundOutput("external_optical") }
+            Button("Bluetooth Soundbar") { client.setSoundOutput("bt_soundbar") }
+            Button("Headphones") { client.setSoundOutput("headphone") }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: soundOutputSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(soundOutputLabel)
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(palette.secondaryText)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(palette.control))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Switch TV sound output")
     }
 
     private func iconKey(_ symbol: String, _ command: String, help: String) -> some View {

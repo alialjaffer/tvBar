@@ -7,19 +7,22 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
     var ip: String
     var macAddress: String?
     var lastConnected: Date?
+    var macInputId: String?
 
     init(
         id: String? = nil,
         name: String,
         ip: String,
         macAddress: String? = nil,
-        lastConnected: Date? = nil
+        lastConnected: Date? = nil,
+        macInputId: String? = nil
     ) {
         self.id = id ?? ip
         self.name = name
         self.ip = ip
         self.macAddress = macAddress
         self.lastConnected = lastConnected
+        self.macInputId = macInputId
     }
 }
 
@@ -87,6 +90,39 @@ final class SavedTVStore {
                     ip: trimmedIP,
                     macAddress: trimmedMAC,
                     lastConnected: nil
+                )
+            )
+        }
+
+        save()
+    }
+
+    func savedTV(forIP ip: String) -> SavedTV? {
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIP.isEmpty else { return nil }
+        return savedTVs.first(where: { $0.ip == trimmedIP })
+    }
+
+    func updateMacInput(_ inputId: String?, forIP ip: String) {
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIP.isEmpty else { return }
+
+        let trimmedInput = inputId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedInput = (trimmedInput?.isEmpty == false) ? trimmedInput : nil
+
+        if let index = savedTVs.firstIndex(where: { $0.ip == trimmedIP }) {
+            guard savedTVs[index].macInputId != normalizedInput else { return }
+            savedTVs[index].macInputId = normalizedInput
+        } else {
+            guard normalizedInput != nil else { return }
+            savedTVs.append(
+                SavedTV(
+                    id: trimmedIP,
+                    name: "LG TV (\(trimmedIP))",
+                    ip: trimmedIP,
+                    macAddress: nil,
+                    lastConnected: nil,
+                    macInputId: normalizedInput
                 )
             )
         }

@@ -3,6 +3,13 @@ import Foundation
 struct TVApp: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
+    let iconURL: String?
+
+    init(id: String, title: String, iconURL: String? = nil) {
+        self.id = id
+        self.title = title
+        self.iconURL = iconURL
+    }
 }
 
 struct TVInput: Identifiable, Equatable, Sendable {
@@ -29,7 +36,10 @@ extension WebOSClient {
                 guard seen.insert(id).inserted else { continue }
                 let rawTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = (rawTitle?.isEmpty == false) ? rawTitle! : id
-                parsed.append(TVApp(id: id, title: title))
+                let largeIcon = (item["largeIcon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let icon = (item["icon"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let iconURL = (largeIcon?.isEmpty == false) ? largeIcon : ((icon?.isEmpty == false) ? icon : nil)
+                parsed.append(TVApp(id: id, title: title, iconURL: iconURL))
             }
 
             parsed.sort { lhs, rhs in

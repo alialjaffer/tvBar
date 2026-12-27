@@ -5,7 +5,7 @@ enum WakeOnLAN {
     private static let broadcastPorts: [UInt16] = [9, 7]
     private static let magicPacketSize = 102
 
-    static func send(macAddress: String) -> Bool {
+    static func send(macAddress: String, ip: String? = nil) -> Bool {
         guard let macBytes = parseMACBytes(macAddress), macBytes.count == 6 else {
             return false
         }
@@ -34,36 +34,122 @@ enum WakeOnLAN {
             return false
         }
 
+        let targets = broadcastTargets(forIP: ip)
         var sentAny = false
-        for port in broadcastPorts {
-            var address = sockaddr_in()
-            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_port = port.bigEndian
-            address.sin_addr = in_addr(s_addr: 0xFFFF_FFFF)
+        for targetAddr in targets {
+            for port in broadcastPorts {
+                var address = sockaddr_in()
+                address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                address.sin_family = sa_family_t(AF_INET)
+                address.sin_port = port.bigEndian
+                address.sin_addr = targetAddr
 
-            let sent = packet.withUnsafeBytes { rawBuffer -> Int in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return withUnsafePointer(to: &address) { addrPtr in
-                    addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockAddrPtr in
-                        Darwin.sendto(
-                            fd,
-                            baseAddress,
-                            rawBuffer.count,
-                            0,
-                            sockAddrPtr,
-                            socklen_t(MemoryLayout<sockaddr_in>.size)
-                        )
+                let sent = packet.withUnsafeBytes { rawBuffer -> Int in
+                    guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                    return withUnsafePointer(to: &address) { addrPtr in
+                        addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockAddrPtr in
+                            Darwin.sendto(
+                                fd,
+                                baseAddress,
+                                rawBuffer.count,
+                                0,
+                                sockAddrPtr,
+                                socklen_t(MemoryLayout<sockaddr_in>.size)
+                            )
+                        }
                     }
                 }
-            }
 
-            if sent == magicPacketSize {
-                sentAny = true
+                if sent == magicPacketSize {
+                    sentAny = true
+                }
             }
         }
 
         return sentAny
+    }
+
+    private static func broadcastTargets(forIP ip: String?) -> [in_addr] {
+        var targets: [in_addr] = [in_addr(s_addr: 0xFFFF_FFFF)]
+
+        guard let ip = ip?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ip.isEmpty else {
+            return targets
+        }
+
+        var targetAddr = in_addr()
+        guard Darwin.inet_pton(AF_INET, ip, &targetAddr) == 1 else {
+            return targets
+        }
+
+        let targetHost = UInt32(bigEndian: targetAddr.s_addr)
+        var directedBroadcast = matchingSubnetBroadcast(forTargetHost: targetHost)
+
+        if directedBroadcast == nil {
+            let fallbackHost = (targetHost & 0xFFFF_FF00) | 0x0000_00FF
+            directedBroadcast = in_addr(s_addr: fallbackHost.bigEndian)
+        }
+
+        if let directedBroadcast,
+           directedBroadcast.s_addr != 0,
+           directedBroadcast.s_addr != 0xFFFF_FFFF {
+            targets.append(directedBroadcast)
+        }
+
+        return targets
+    }
+
+    private static func matchingSubnetBroadcast(forTargetHost targetHost: UInt32) -> in_addr? {
+        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
+        guard Darwin.getifaddrs(&ifaddrsPtr) == 0, let firstAddr = ifaddrsPtr else {
+            return nil
+        }
+        defer { Darwin.freeifaddrs(firstAddr) }
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addrPtr = current.pointee.ifa_addr,
+                  addrPtr.pointee.sa_family == sa_family_t(AF_INET),
+                  let netmaskPtr = current.pointee.ifa_netmask,
+                  netmaskPtr.pointee.sa_family == sa_family_t(AF_INET) else {
+                continue
+            }
+
+            let ifaceIP = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
+            let netmask = netmaskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
+
+            guard netmask != 0, (targetHost & netmask) == (ifaceIP & netmask) else {
+                continue
+            }
+
+            if (flags & IFF_BROADCAST) != 0,
+               let dstPtr = current.pointee.ifa_dstaddr,
+               dstPtr.pointee.sa_family == sa_family_t(AF_INET) {
+                let dstAddr = dstPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                    $0.pointee.sin_addr
+                }
+                if dstAddr.s_addr != 0 && dstAddr.s_addr != 0xFFFF_FFFF {
+                    return dstAddr
+                }
+            }
+
+            let computedHost = (ifaceIP & netmask) | ~netmask
+            let computed = in_addr(s_addr: computedHost.bigEndian)
+            if computed.s_addr != 0 && computed.s_addr != 0xFFFF_FFFF {
+                return computed
+            }
+        }
+
+        return nil
     }
 
     static func lookupMAC(forIP ip: String) async -> String? {

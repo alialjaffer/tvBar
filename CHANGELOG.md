@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.0
+
+- Added OLED Screen Off / On toggle next to Power Off (with version-aware `tvpower` / `tv.power` routing) and `"Turning off…"` state
+- Added continuous Volume slider, AVR / External audio fallback badge, and Sound Output picker (TV Speaker, HDMI ARC, Optical, Bluetooth Soundbar, Headphones)
+- Added URL / YouTube deep-link button in the quick text bar to open URLs from the text box or clipboard directly on the TV
+- Added real cached TV app icons and right-click Pin/Unpin favorite apps
+- Added PIN pairing fallback in the connection panel for TVs that prefer PIN entry
+- Added manual MAC address editor, directed-subnet Wake-on-LAN, per-interface SSDP discovery, and Mobile TV On hint
+- Added designated Mac HDMI input with one-click `"Mac"` quick switch and sleep sync safety guards ("Only sleep on Mac input" and "Switch on wake")
+- Preserved cached Apps & Inputs at reduced opacity while offline so the UI stays honest
+
 ## v0.4.2
 
 - Homebrew copies of tvBar now show the `brew` command to update, and only when the tap has the new version

@@ -76,6 +76,19 @@ final class WebOSClient {
     var keyboardFocused = false
     var isMuted = false
     var volume: Int?
+    var soundOutput: String?
+    var isExternalAudio: Bool {
+        guard volume == nil, let output = soundOutput?.lowercased() else { return false }
+        return output.contains("arc")
+            || output.contains("optical")
+            || output.contains("bt")
+            || output.contains("external")
+    }
+    var webOSMajorVersion: Int?
+    var tvModelName: String?
+    var isScreenOff = false
+    var isAwaitingPin = false
+    var isTurningOff = false
     var apps: [TVApp] = []
     var inputs: [TVInput] = []
     var foregroundAppId: String?
@@ -95,9 +108,11 @@ final class WebOSClient {
     private var openContinuation: CheckedContinuation<Bool, Never>?
     private var keepaliveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var turningOffTask: Task<Void, Never>?
     private var reconnectAttempt = 0
     private var pointerReconnecting = false
     private var intentionalDisconnect = false
+    private var pendingPairingType = "PROMPT"
     private var wakeObserver: NSObjectProtocol?
 
     init() {
@@ -114,11 +129,22 @@ final class WebOSClient {
     }
 
     func connect(to newIP: String? = nil) {
+        startConnection(to: newIP, pairingType: "PROMPT")
+    }
+
+    func connectWithPIN(to newIP: String? = nil) {
+        startConnection(to: newIP, pairingType: "PIN")
+    }
+
+    private func startConnection(to newIP: String?, pairingType: String) {
         if let newIP {
             ip = newIP.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !ip.isEmpty else { return }
 
+        pendingPairingType = pairingType
+        isAwaitingPin = false
+        clearTurningOff()
         intentionalDisconnect = false
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -139,13 +165,32 @@ final class WebOSClient {
         }
     }
 
+    func submitPIN(_ pin: String) {
+        let trimmed = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        request(uri: "ssap://pairing/setPin", payload: ["pin": trimmed]) { [weak self] msg in
+            guard let self else { return }
+            if Self.isSSAPError(msg) {
+                self.errorMessage = msg["error"] as? String ?? "Invalid PIN"
+            }
+        }
+    }
+
     func disconnect() {
         intentionalDisconnect = true
+        isAwaitingPin = false
+        clearTurningOff()
         reconnectTask?.cancel()
         reconnectTask = nil
         tearDownSockets()
         status = .disconnected
         errorMessage = nil
+    }
+
+    private func clearTurningOff() {
+        turningOffTask?.cancel()
+        turningOffTask = nil
+        isTurningOff = false
     }
 
     private func tearDownSockets() {
@@ -167,6 +212,7 @@ final class WebOSClient {
         callbacks.removeAll()
         keyboardFocused = false
         foregroundAppId = nil
+        isScreenOff = false
     }
 
     private func tearDownPointerSocket() {
@@ -274,6 +320,8 @@ final class WebOSClient {
         keepaliveTask = nil
         keyboardFocused = false
         foregroundAppId = nil
+        isScreenOff = false
+        isAwaitingPin = false
         if !intentionalDisconnect {
             status = .connecting
             errorMessage = nil
@@ -380,8 +428,14 @@ final class WebOSClient {
         let payload = msg["payload"] as? [String: Any] ?? [:]
 
         if type == "response", id == "register_0" {
-            if payload["pairingType"] as? String == "PROMPT" {
+            let pairingType = payload["pairingType"] as? String
+            if pairingType == "PROMPT" {
                 status = .pairing
+                isAwaitingPin = false
+                errorMessage = nil
+            } else if pairingType == "PIN" {
+                status = .pairing
+                isAwaitingPin = true
                 errorMessage = nil
             }
             return
@@ -392,11 +446,16 @@ final class WebOSClient {
                 saveClientKey(key, for: ip)
             }
             status = .connected
+            isAwaitingPin = false
+            pendingPairingType = "PROMPT"
+            clearTurningOff()
             errorMessage = nil
             let gen = connectGeneration
             setupPointerSocket(generation: gen)
+            fetchSoftwareInfo()
             subscribeKeyboard()
             subscribeAudio()
+            subscribeSoundOutput()
             fetchLaunchPoints()
             fetchInputs()
             subscribeForegroundApp()
@@ -406,6 +465,7 @@ final class WebOSClient {
 
         if type == "error", id == "register_0" {
             status = .error
+            isAwaitingPin = false
             errorMessage = msg["error"] as? String ?? "Pairing rejected"
             return
         }
@@ -435,7 +495,10 @@ final class WebOSClient {
 
     private func sendRegister() {
         var payload = Self.registrationPayload
-        if let saved = loadClientKey(for: ip) {
+        payload["pairingType"] = pendingPairingType
+        if pendingPairingType == "PIN" {
+            payload["forcePairing"] = true
+        } else if let saved = loadClientKey(for: ip) {
             payload["client-key"] = saved
         }
         sendJSON([
@@ -552,6 +615,95 @@ final class WebOSClient {
         }
     }
 
+    private func fetchSoftwareInfo() {
+        request(uri: "ssap://com.webos.service.update/getCurrentSWInformation") { [weak self] msg in
+            guard let self, let payload = msg["payload"] as? [String: Any] else { return }
+            if let model = (payload["model_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !model.isEmpty {
+                self.tvModelName = model
+            }
+            if let productName = payload["product_name"] as? String,
+               let parsed = Self.parseWebOSMajorVersion(from: productName) {
+                self.webOSMajorVersion = parsed
+            } else if let majorInt = payload["major_ver"] as? Int {
+                self.webOSMajorVersion = majorInt
+            } else if let majorStr = payload["major_ver"] as? String,
+                      let parsed = Int(majorStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                self.webOSMajorVersion = parsed
+            }
+        }
+    }
+
+    private func subscribeSoundOutput() {
+        subscribe(uri: "ssap://audio/getSoundOutput") { [weak self] msg in
+            guard let self, let payload = msg["payload"] as? [String: Any] else { return }
+            if let output = payload["soundOutput"] as? String, !output.isEmpty {
+                self.soundOutput = output
+            }
+        }
+    }
+
+    private static func isSSAPError(_ msg: [String: Any]) -> Bool {
+        if msg["type"] as? String == "error" { return true }
+        if let payload = msg["payload"] as? [String: Any],
+           let rv = payload["returnValue"] as? Bool, !rv {
+            return true
+        }
+        return false
+    }
+
+    private static func parseWebOSMajorVersion(from productName: String) -> Int? {
+        let lower = productName.lowercased()
+        let searchRange: Range<String.Index>
+        if let webosRange = lower.range(of: "webos") {
+            searchRange = webosRange.upperBound..<lower.endIndex
+        } else {
+            searchRange = lower.startIndex..<lower.endIndex
+        }
+        let remainder = lower[searchRange]
+        var digits = ""
+        for ch in remainder {
+            if ch.isNumber {
+                digits.append(ch)
+            } else if !digits.isEmpty {
+                break
+            }
+        }
+        return Int(digits)
+    }
+
+    private static func extractYouTubeVideoID(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"))
+            ? trimmed
+            : "https://\(trimmed)"
+        guard let components = URLComponents(string: normalized),
+              let host = components.host?.lowercased() else {
+            return nil
+        }
+
+        if host == "youtu.be" || host == "www.youtu.be" {
+            let id = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .split(separator: "/").first.map(String.init)
+            return (id?.isEmpty == false) ? id : nil
+        }
+
+        if host.hasSuffix("youtube.com") {
+            if components.path == "/watch" {
+                let id = components.queryItems?.first(where: { $0.name == "v" })?.value
+                return (id?.isEmpty == false) ? id : nil
+            }
+            if components.path.hasPrefix("/shorts/") {
+                let id = components.path.dropFirst("/shorts/".count)
+                    .split(separator: "/").first.map(String.init)
+                return (id?.isEmpty == false) ? id : nil
+            }
+        }
+
+        return nil
+    }
+
     // MARK: - Pointer & Remote Actions
 
     private func sendPointer(_ text: String) {
@@ -631,7 +783,93 @@ final class WebOSClient {
         request(uri: "ssap://com.webos.service.ime/sendEnterKey", payload: [:])
     }
 
+    func setVolume(_ level: Int) {
+        let clamped = max(0, min(100, level))
+        volume = clamped
+        request(uri: "ssap://audio/setVolume", payload: ["volume": clamped])
+    }
+
+    func setSoundOutput(_ output: String) {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        request(uri: "ssap://audio/changeSoundOutput", payload: ["output": trimmed])
+    }
+
+    func openURL(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if let videoId = Self.extractYouTubeVideoID(from: trimmed) {
+            request(uri: "ssap://system.launcher/launch", payload: [
+                "id": "youtube.leanback.v4",
+                "params": [
+                    "contentTarget": "https://www.youtube.com/tv#/watch?v=\(videoId)",
+                ],
+            ])
+            return
+        }
+
+        let lower = trimmed.lowercased()
+        let urlString = (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
+            ? trimmed
+            : "https://\(trimmed)"
+        request(uri: "ssap://system.launcher/open", payload: ["target": urlString])
+    }
+
+    func turnOffScreen() {
+        setScreenPower(off: true)
+    }
+
+    func turnOnScreen() {
+        setScreenPower(off: false)
+    }
+
+    func toggleScreen() {
+        if isScreenOff {
+            turnOnScreen()
+        } else {
+            turnOffScreen()
+        }
+    }
+
+    private func setScreenPower(off: Bool) {
+        let previous = isScreenOff
+        isScreenOff = off
+        let action = off ? "turnOffScreen" : "turnOnScreen"
+        let payload: [String: Any] = ["standbyMode": "active"]
+        let legacyURI = "ssap://com.webos.service.tv.power/\(action)"
+        let modernURI = "ssap://com.webos.service.tvpower/power/\(action)"
+
+        if let major = webOSMajorVersion, major < 5 {
+            request(uri: legacyURI, payload: payload) { [weak self] msg in
+                if Self.isSSAPError(msg) {
+                    self?.isScreenOff = previous
+                }
+            }
+            return
+        }
+
+        request(uri: modernURI, payload: payload) { [weak self] msg in
+            guard let self else { return }
+            if Self.isSSAPError(msg) {
+                self.request(uri: legacyURI, payload: payload) { [weak self] fallbackMsg in
+                    if Self.isSSAPError(fallbackMsg) {
+                        self?.isScreenOff = previous
+                    }
+                }
+            }
+        }
+    }
+
     func powerOff() {
+        isTurningOff = true
+        turningOffTask?.cancel()
+        turningOffTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            self.isTurningOff = false
+            self.turningOffTask = nil
+        }
         request(uri: "ssap://system/turnOff", payload: [:])
     }
 

@@ -112,33 +112,30 @@ final class TVDiscovery {
             "ssdp:all",
         ]
 
-        for target in searchTargets {
-            let query = [
-                "M-SEARCH * HTTP/1.1",
-                "HOST: \(ssdpAddress):\(ssdpPort)",
-                "MAN: \"ssdp:discover\"",
-                "MX: 2",
-                "ST: \(target)",
-                "",
-                "",
-            ].joined(separator: "\r\n")
-
-            if let data = query.data(using: .utf8) {
-                data.withUnsafeBytes { rawBuffer in
-                    guard let baseAddress = rawBuffer.baseAddress else { return }
-                    _ = withUnsafePointer(to: &destAddr) { ptr in
-                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
-                            Darwin.sendto(
-                                fd,
-                                baseAddress,
-                                rawBuffer.count,
-                                0,
-                                saPtr,
-                                socklen_t(MemoryLayout<sockaddr_in>.size)
-                            )
-                        }
-                    }
+        let interfaces = activeMulticastIPv4Interfaces()
+        if interfaces.isEmpty {
+            sendMSearchQueries(fd: fd, destAddr: &destAddr, searchTargets: searchTargets)
+        } else {
+            var sentOnAnyInterface = false
+            for ifaceAddr in interfaces {
+                var addr = ifaceAddr
+                let optResult = withUnsafePointer(to: &addr) { ptr in
+                    Darwin.setsockopt(
+                        fd,
+                        IPPROTO_IP,
+                        IP_MULTICAST_IF,
+                        ptr,
+                        socklen_t(MemoryLayout<in_addr>.size)
+                    )
                 }
+                guard optResult == 0 else { continue }
+                if sendMSearchQueries(fd: fd, destAddr: &destAddr, searchTargets: searchTargets) {
+                    sentOnAnyInterface = true
+                }
+            }
+
+            if !sentOnAnyInterface {
+                sendMSearchQueries(fd: fd, destAddr: &destAddr, searchTargets: searchTargets)
             }
         }
 
@@ -188,6 +185,91 @@ final class TVDiscovery {
         }
 
         return candidatesByIP.values.sorted { $0.ip < $1.ip }
+    }
+
+    @discardableResult
+    nonisolated private static func sendMSearchQueries(
+        fd: Int32,
+        destAddr: inout sockaddr_in,
+        searchTargets: [String]
+    ) -> Bool {
+        var sentAny = false
+        for target in searchTargets {
+            let query = [
+                "M-SEARCH * HTTP/1.1",
+                "HOST: \(ssdpAddress):\(ssdpPort)",
+                "MAN: \"ssdp:discover\"",
+                "MX: 2",
+                "ST: \(target)",
+                "",
+                "",
+            ].joined(separator: "\r\n")
+
+            if let data = query.data(using: .utf8) {
+                let sent = data.withUnsafeBytes { rawBuffer -> Int in
+                    guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                    return withUnsafePointer(to: &destAddr) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                            Darwin.sendto(
+                                fd,
+                                baseAddress,
+                                rawBuffer.count,
+                                0,
+                                saPtr,
+                                socklen_t(MemoryLayout<sockaddr_in>.size)
+                            )
+                        }
+                    }
+                }
+                if sent > 0 {
+                    sentAny = true
+                }
+            }
+        }
+        return sentAny
+    }
+
+    nonisolated private static func activeMulticastIPv4Interfaces() -> [in_addr] {
+        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
+        guard Darwin.getifaddrs(&ifaddrsPtr) == 0, let firstAddr = ifaddrsPtr else {
+            return []
+        }
+        defer { Darwin.freeifaddrs(firstAddr) }
+
+        let skippedPrefixes = ["utun", "awdl", "llw", "bridge"]
+        var enInterfaces: [in_addr] = []
+        var otherInterfaces: [in_addr] = []
+        var seenAddresses: Set<UInt32> = []
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_MULTICAST) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addrPtr = current.pointee.ifa_addr,
+                  addrPtr.pointee.sa_family == sa_family_t(AF_INET) else {
+                continue
+            }
+
+            let addr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                $0.pointee.sin_addr
+            }
+            guard addr.s_addr != 0, seenAddresses.insert(addr.s_addr).inserted else {
+                continue
+            }
+
+            let name = String(cString: current.pointee.ifa_name)
+            if name.hasPrefix("en") {
+                enInterfaces.append(addr)
+            } else if !skippedPrefixes.contains(where: { name.hasPrefix($0) }) {
+                otherInterfaces.append(addr)
+            }
+        }
+
+        return enInterfaces.isEmpty ? otherInterfaces : enInterfaces
     }
 
     nonisolated private static func isLikelyLGWebOS(_ response: String) -> Bool {

@@ -6,10 +6,24 @@ import Observation
 @Observable
 final class PowerSync {
     static let storageKey = "tvbar.powerSync"
+    static let onlySleepOnMacInputKey = "tvbar.onlySleepOnMacInput"
+    static let switchToMacOnWakeKey = "tvbar.switchToMacOnWake"
 
     var isEnabled: Bool {
         didSet {
             defaults.set(isEnabled, forKey: Self.storageKey)
+        }
+    }
+
+    var onlySleepOnMacInput: Bool {
+        didSet {
+            defaults.set(onlySleepOnMacInput, forKey: Self.onlySleepOnMacInputKey)
+        }
+    }
+
+    var switchToMacOnWake: Bool {
+        didSet {
+            defaults.set(switchToMacOnWake, forKey: Self.switchToMacOnWakeKey)
         }
     }
 
@@ -34,6 +48,12 @@ final class PowerSync {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.isEnabled = defaults.bool(forKey: Self.storageKey)
+        if defaults.object(forKey: Self.onlySleepOnMacInputKey) == nil {
+            self.onlySleepOnMacInput = true
+        } else {
+            self.onlySleepOnMacInput = defaults.bool(forKey: Self.onlySleepOnMacInputKey)
+        }
+        self.switchToMacOnWake = defaults.bool(forKey: Self.switchToMacOnWakeKey)
     }
 
     deinit {
@@ -89,23 +109,68 @@ final class PowerSync {
         wakeReconnectTask?.cancel()
         wakeReconnectTask = nil
         guard isEnabled, let client else { return }
+
+        if onlySleepOnMacInput,
+           let savedTV = savedTVs?.savedTVs.first(where: { $0.ip == client.ip }),
+           let macInputId = savedTV.macInputId,
+           !macInputId.isEmpty {
+            guard isForegroundOnMacInput(macInputId: macInputId, client: client) else {
+                return
+            }
+        }
+
         client.powerOff()
+    }
+
+    private func isForegroundOnMacInput(macInputId: String, client: WebOSClient) -> Bool {
+        guard let foreground = client.foregroundAppId, !foreground.isEmpty else {
+            return false
+        }
+        if let targetAppId = client.inputs.first(where: { $0.id == macInputId })?.appId,
+           !targetAppId.isEmpty,
+           foreground == targetAppId {
+            return true
+        }
+        let normalizedInputID = macInputId.replacingOccurrences(of: "_", with: "").lowercased()
+        if !normalizedInputID.isEmpty, foreground.lowercased().contains(normalizedInputID) {
+            return true
+        }
+        return false
     }
 
     private func handleDidWake() {
         guard isEnabled, let client, let savedTVs else { return }
         let activeIP = client.ip
-        guard let mac = savedTVs.savedTVs.first(where: { $0.ip == activeIP })?.macAddress,
-              !mac.isEmpty else {
-            return
+        let savedTV = savedTVs.savedTVs.first(where: { $0.ip == activeIP })
+        let mac = savedTV?.macAddress.flatMap { $0.isEmpty ? nil : $0 }
+        let macInputId = savedTV?.macInputId.flatMap { $0.isEmpty ? nil : $0 }
+
+        if let mac {
+            _ = WakeOnLAN.send(macAddress: mac, ip: activeIP)
         }
-        _ = WakeOnLAN.send(macAddress: mac)
+
+        let shouldSwitch = switchToMacOnWake && macInputId != nil
+        guard mac != nil || shouldSwitch else { return }
 
         wakeReconnectTask?.cancel()
         wakeReconnectTask = Task { @MainActor [weak self, weak client] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self, self.isEnabled, let client else { return }
-            client.connect()
+            if mac != nil || client.status != .connected {
+                client.connect()
+            }
+            guard shouldSwitch, let macInputId else { return }
+
+            for _ in 0..<20 {
+                if client.status == .connected {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled, self.isEnabled, client.status == .connected else { return }
+                    client.switchInput(macInputId)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled, self.isEnabled else { return }
+            }
         }
     }
 }

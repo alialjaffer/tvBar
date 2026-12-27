@@ -9,6 +9,8 @@ struct tvBarApp: App {
     private let discovery: TVDiscovery
     private let voice: VoiceController
     private let powerSync: PowerSync
+    private let appIcons: AppIconCache
+    private let favorites: FavoriteAppsStore
     private let hotkey: GlobalHotkey
 
     init() {
@@ -19,11 +21,14 @@ struct tvBarApp: App {
         let discovery = TVDiscovery()
         let voice = VoiceController()
         let powerSync = PowerSync()
+        let appIcons = AppIconCache()
+        let favorites = FavoriteAppsStore()
         powerSync.attach(client: client, savedTVs: savedTVs)
         let hotkey = GlobalHotkey {
             GlobalHotkey.toggleMenuBarExtra()
         }
         ui.ipDraft = client.ip
+        ui.macDraft = savedTVs.savedTV(forIP: client.ip)?.macAddress ?? ""
         self.client = client
         self.ui = ui
         self.updates = updates
@@ -31,6 +36,8 @@ struct tvBarApp: App {
         self.discovery = discovery
         self.voice = voice
         self.powerSync = powerSync
+        self.appIcons = appIcons
+        self.favorites = favorites
         self.hotkey = hotkey
         client.connect()
         updates.start()
@@ -45,7 +52,9 @@ struct tvBarApp: App {
                 savedTVs: savedTVs,
                 discovery: discovery,
                 voice: voice,
-                powerSync: powerSync
+                powerSync: powerSync,
+                appIcons: appIcons,
+                favorites: favorites
             )
         } label: {
             Image(nsImage: MenuBarIcon.remote(connected: client.status == .connected))
