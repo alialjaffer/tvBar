@@ -1,15 +1,6 @@
 import AVFoundation
 import Foundation
 import Observation
-import Speech
-
-private final class SendableAudioRequestBox: @unchecked Sendable {
-    let request: SFSpeechAudioBufferRecognitionRequest
-
-    init(_ request: SFSpeechAudioBufferRecognitionRequest) {
-        self.request = request
-    }
-}
 
 @MainActor
 @Observable
@@ -18,19 +9,18 @@ final class VoiceController {
     private(set) var transcript = ""
     private(set) var statusMessage: String?
 
-    private var audioEngine: AVAudioEngine?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
+    private var microphone: MicrophoneCapture?
+    private var recognitionTask: Task<Void, Never>?
     private var silenceTask: Task<Void, Never>?
     private var sessionID = 0
-    private var isRequestingPermissions = false
+    private var isPreparing = false
     private var activeClient: WebOSClient?
 
     func toggleListening(client: WebOSClient) {
         if isListening {
             stop(commitTo: client)
         } else {
-            guard !isRequestingPermissions else { return }
+            guard !isPreparing else { return }
             start(client: client)
         }
     }
@@ -40,8 +30,11 @@ final class VoiceController {
         let pendingText = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
 
         teardownAudioAndTask()
+        transcript = ""
 
-        if let targetClient, !pendingText.isEmpty {
+        if pendingText.isEmpty {
+            statusMessage = "Didn't hear anything."
+        } else if let targetClient {
             routeTranscript(pendingText, to: targetClient)
         }
     }
@@ -53,61 +46,29 @@ final class VoiceController {
 
         sessionID += 1
         let currentSession = sessionID
-        isRequestingPermissions = true
+        isPreparing = true
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let authorized = await self.requestPermissions()
-            self.isRequestingPermissions = false
-
-            guard currentSession == self.sessionID else { return }
-            guard authorized else { return }
-
-            self.beginRecognition(session: currentSession, client: client)
-        }
-    }
-
-    private func requestPermissions() async -> Bool {
-        let speechStatus = await Self.requestSpeechAuthorization()
-        switch speechStatus {
-        case .authorized:
-            break
-        case .denied:
-            statusMessage = "Speech recognition access denied in System Settings."
-            return false
-        case .restricted:
-            statusMessage = "Speech recognition is restricted on this Mac."
-            return false
-        case .notDetermined:
-            statusMessage = "Speech recognition permission was not granted."
-            return false
-        @unknown default:
-            statusMessage = "Speech recognition is unavailable."
-            return false
-        }
-
-        let micGranted = await Self.requestMicrophoneAuthorization()
-        if !micGranted {
-            statusMessage = "Microphone access denied in System Settings."
-            return false
-        }
-
-        return true
-    }
-
-    private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
-        let current = SFSpeechRecognizer.authorizationStatus()
-        if current != .notDetermined {
-            return current
-        }
-        return await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
+            defer { self.isPreparing = false }
+            guard await Self.requestMicrophoneAuthorization() else {
+                self.statusMessage = "Allow tvBar in System Settings → Privacy & Security → Microphone."
+                return
+            }
+            self.statusMessage = "Getting ready…"
+            do {
+                let recognition = try await SpeechRecognition.prepare(locale: .current) { [weak self] in
+                    self?.statusMessage = "Downloading Apple's speech model…"
+                }
+                guard currentSession == self.sessionID else { return }
+                try self.beginRecognition(recognition, session: currentSession, client: client)
+            } catch {
+                self.statusMessage = error.localizedDescription
             }
         }
     }
 
-    private static func requestMicrophoneAuthorization() async -> Bool {
+    private nonisolated static func requestMicrophoneAuthorization() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
             return true
@@ -120,92 +81,41 @@ final class VoiceController {
         }
     }
 
-    private func beginRecognition(session: Int, client: WebOSClient) {
-        guard let recognizer = SFSpeechRecognizer() else {
-            statusMessage = "Speech recognizer unavailable for current locale."
-            return
-        }
-        guard recognizer.isAvailable else {
-            statusMessage = "Speech recognizer is currently unavailable."
-            return
-        }
-
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
-            statusMessage = "No microphone input available."
-            return
-        }
-
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-
-        let requestBox = SendableAudioRequestBox(request)
-        inputNode.removeTap(onBus: 0)
-        Self.installInputTap(on: inputNode, format: recordingFormat, requestBox: requestBox)
-
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            statusMessage = "Could not start microphone: \(error.localizedDescription)"
-            return
-        }
-
-        audioEngine = engine
-        recognitionRequest = request
+    private func beginRecognition(_ recognition: SpeechRecognition, session: Int, client: WebOSClient) throws {
+        let microphone = MicrophoneCapture()
+        let audio = try microphone.start(format: recognition.format)
+        self.microphone = microphone
         isListening = true
-        statusMessage = recognizer.supportsOnDeviceRecognition ? "Listening on-device..." : "Listening..."
+        statusMessage = "Listening on-device…"
+        scheduleFinalize(after: .seconds(8), session: session, client: client)
 
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            let text = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal ?? false
-            let hasError = (error != nil)
-            let errorDescription = error?.localizedDescription
-
-            Task { @MainActor [weak self] in
-                guard let self, session == self.sessionID else { return }
-
-                if let text, !text.isEmpty {
-                    let changed = (text != self.transcript)
-                    self.transcript = text
-                    if changed || self.silenceTask == nil {
-                        self.scheduleSilenceFinalize(session: session, client: client)
-                    }
+        recognitionTask = Task { @MainActor [weak self] in
+            do {
+                try await recognition.run(audio) { [weak self] text in
+                    guard let self, session == self.sessionID else { return }
+                    self.hear(text, client: client)
                 }
-
-                if isFinal {
-                    self.finalize(session: session, client: client)
-                } else if hasError {
-                    let pending = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.teardownAudioAndTask()
-                    if !pending.isEmpty {
-                        self.routeTranscript(pending, to: client)
-                    } else if let errorDescription {
-                        self.statusMessage = errorDescription
-                    }
+            } catch {
+                guard let self, session == self.sessionID else { return }
+                let heardNothing = self.transcript.isEmpty
+                self.stop(commitTo: client)
+                if heardNothing {
+                    self.statusMessage = error.localizedDescription
                 }
             }
         }
     }
 
-    private nonisolated static func installInputTap(
-        on inputNode: AVAudioInputNode,
-        format: AVAudioFormat,
-        requestBox: SendableAudioRequestBox
-    ) {
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            requestBox.request.append(buffer)
-        }
+    func hear(_ text: String, client: WebOSClient) {
+        guard !text.isEmpty, text != transcript else { return }
+        transcript = text
+        scheduleFinalize(after: .milliseconds(1600), session: sessionID, client: client)
     }
 
-    private func scheduleSilenceFinalize(session: Int, client: WebOSClient) {
+    private func scheduleFinalize(after delay: Duration, session: Int, client: WebOSClient) {
         silenceTask?.cancel()
         silenceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1600))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, session == self.sessionID else { return }
             self.finalize(session: session, client: client)
         }
@@ -222,14 +132,8 @@ final class VoiceController {
         silenceTask?.cancel()
         silenceTask = nil
 
-        if let engine = audioEngine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            audioEngine = nil
-        }
-
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
+        microphone?.stop()
+        microphone = nil
 
         recognitionTask?.cancel()
         recognitionTask = nil
@@ -242,6 +146,11 @@ final class VoiceController {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        if let command = SpokenVolume.parse(trimmed) {
+            run(command, on: client)
+            return
+        }
+
         let normalized = trimmed
             .lowercased()
             .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
@@ -253,22 +162,6 @@ final class VoiceController {
         case "pause":
             client.button("PAUSE")
             statusMessage = "Pause"
-        case "mute":
-            if !client.isMuted {
-                client.button("MUTE")
-            }
-            statusMessage = "Muted"
-        case "unmute":
-            if client.isMuted {
-                client.button("MUTE")
-            }
-            statusMessage = "Unmuted"
-        case "volume up", "louder":
-            client.button("VOLUMEUP")
-            statusMessage = "Volume Up"
-        case "volume down", "quieter":
-            client.button("VOLUMEDOWN")
-            statusMessage = "Volume Down"
         case "go home", "home":
             client.button("HOME")
             statusMessage = "Home"
@@ -293,6 +186,22 @@ final class VoiceController {
             }
             client.insertText(trimmed)
             statusMessage = "Sent text"
+        }
+    }
+
+    private func run(_ command: SpokenVolume, on client: WebOSClient) {
+        switch command {
+        case .set(let level):
+            client.endVolumeDrag(finalLevel: level)
+            statusMessage = "Volume \(level)"
+        case .adjust(let step):
+            client.adjustVolume(by: step)
+            statusMessage = client.volume.map { "Volume \($0)" } ?? (step > 0 ? "Volume Up" : "Volume Down")
+        case .mute(let muted):
+            if client.isMuted != muted {
+                client.button("MUTE")
+            }
+            statusMessage = muted ? "Muted" : "Unmuted"
         }
     }
 

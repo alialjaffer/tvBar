@@ -64,6 +64,21 @@ struct WebOSClientTests {
         #expect(WebOSClient.parsePowerState(from: ["type": "error", "error": "401"]) == nil)
     }
 
+    @Test func sleepStateComesFromStateOrProcessing() {
+        #expect(!WebOSClient.isAsleep(powerPayload: ["state": "Active"]))
+        #expect(!WebOSClient.isAsleep(powerPayload: ["state": "Screen Off"]))
+        #expect(WebOSClient.isAsleep(powerPayload: ["state": "Active Standby"]))
+        #expect(WebOSClient.isAsleep(powerPayload: ["state": "Suspend"]))
+        #expect(WebOSClient.isAsleep(powerPayload: ["state": "Active", "processing": "Request Power Off"]))
+    }
+
+    @Test @MainActor func readsBacklightWithoutPictureMode() {
+        let client = WebOSClient()
+        client.applyPictureSettings(from: ["type": "response", "payload": ["settings": ["backlight": "100"]]])
+        #expect(client.backlight == 100)
+        #expect(client.pictureMode == nil)
+    }
+
     @Test func displaySettingsPayload() {
         let payload = WebOSClient.displaySettingsPayload(
             category: "picture",

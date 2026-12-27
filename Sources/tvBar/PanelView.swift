@@ -252,7 +252,6 @@ struct PanelView: View {
     @Bindable var favorites: FavoriteAppsStore
     @Bindable var sleepTimer: SleepTimer
     @Bindable var privateListening: PrivateListening
-    @Bindable var sceneStore: SceneStore
     @Bindable var hotkey: GlobalHotkey
     @Bindable var localControl: LocalControlServer
 
@@ -276,15 +275,7 @@ struct PanelView: View {
     }
 
     private var soundOutputLabel: String {
-        let out = (client.soundOutput ?? "").lowercased()
-        switch out {
-        case "tv_speaker": return "TV"
-        case "external_arc": return "ARC"
-        case "external_optical": return "Optical"
-        case "bt_soundbar": return "BT"
-        case "headphone": return "HP"
-        default: return "Audio"
-        }
+        SoundOutput(rawValue: (client.soundOutput ?? "").lowercased())?.shortLabel ?? "Audio"
     }
 
     private var activeForegroundLabel: String? {
@@ -365,9 +356,11 @@ struct PanelView: View {
                 soundOutputLabel: soundOutputLabel
             )
 
-            ScenesStripView(client: client, ui: ui, sceneStore: sceneStore)
+            CommandPaletteButton(ui: ui)
 
-            PictureAndSoundView(client: client, ui: ui)
+            if !client.refusedFeatures.contains(.settings) {
+                PictureAndSoundView(client: client, ui: ui)
+            }
 
             AppsAndInputsView(
                 client: client,
@@ -388,7 +381,9 @@ struct PanelView: View {
                     Text(msg)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(msg.hasPrefix("Failed") ? palette.critical : palette.good)
-                    Text("Enable Mobile TV On in TV Settings if Wake fails")
+                    Text(client.wakeOnWiFiDisabled
+                        ? "Turn on via Wi-Fi was off in your TV's settings. Turn it on so tvBar can wake the TV."
+                        : "Enable Mobile TV On in TV Settings if Wake fails")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.mutedText)
                 }
@@ -417,7 +412,6 @@ struct PanelView: View {
                 CommandPaletteView(
                     client: client,
                     ui: ui,
-                    sceneStore: sceneStore,
                     sleepTimer: sleepTimer,
                     privateListening: privateListening
                 )
@@ -444,18 +438,6 @@ struct PanelView: View {
         .animation(.smooth(duration: 0.18), value: ui.urlFeedback)
         .animation(.smooth(duration: 0.18), value: client.identityMismatch)
         .onAppear {
-            let store = savedTVs
-            client.expectedFingerprintForIP = { ip in
-                store.savedTV(forIP: ip)?.tlsCertFingerprint
-            }
-            client.onFingerprintObserved = { ip, fp in
-                store.updateFingerprint(forIP: ip, fingerprint: fp)
-            }
-            client.onForgetIdentity = { ip in
-                if let tv = store.savedTV(forIP: ip) {
-                    store.clearIdentity(id: tv.id)
-                }
-            }
             ui.refreshLaunchAtLogin()
             ui.debugLoggingEnabled = DiagnosticsLog.isEnabled
             if ui.ipDraft.isEmpty {
@@ -470,20 +452,21 @@ struct PanelView: View {
                 discovery.scan()
             } else {
                 client.ensureConnected()
-                if client.status == .connected {
-                    recordConnectionAndLookupMAC(ip: client.ip)
-                }
             }
         }
         .onChange(of: client.status) { _, newStatus in
             if newStatus == .connected {
                 ui.wolMessage = nil
                 ui.pinDraft = ""
-                recordConnectionAndLookupMAC(ip: client.ip)
             }
         }
         .onChange(of: client.ip) { _, newIP in
             ui.macDraft = savedTVs.savedTV(forIP: newIP)?.macAddress ?? ""
+        }
+        .onChange(of: currentSavedTV?.macAddress) { oldMAC, newMAC in
+            if ui.macDraft == (oldMAC ?? "") {
+                ui.macDraft = newMAC ?? ""
+            }
         }
         .onDisappear {
             ui.cancelAllHolds()
@@ -728,7 +711,7 @@ struct PanelView: View {
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            if let mac = currentSavedTV?.macAddress, client.status != .connected {
+            if let mac = currentSavedTV?.macAddress, client.status != .connected || client.isAsleep {
                 Button {
                     wakeTV(mac: mac)
                 } label: {
@@ -744,13 +727,13 @@ struct PanelView: View {
                 Button {
                     client.toggleScreen()
                 } label: {
-                    Image(systemName: client.isScreenOff ? "sun.max.fill" : "moon.zzz.fill")
+                    Image(systemName: client.isScreenOff ? "tv" : "tv.slash")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .buttonStyle(SubtleFooterButtonStyle(color: client.isScreenOff ? palette.accent : palette.secondaryText, hoverFill: palette.control, isHovered: ui.hoveredID == "screen-off"))
                 .onHover { ui.setHover("screen-off", $0) }
                 .disabled(client.status != .connected || client.isTurningOff)
-                .help(client.isScreenOff ? "Turn TV screen back on" : "Turn TV screen off (OLED blanking)")
+                .help(client.isScreenOff ? "Turn TV screen back on" : "Turn TV screen off (sound keeps playing)")
                 .accessibilityLabel(client.isScreenOff ? "Turn screen on" : "Turn screen off")
             }
 
@@ -833,28 +816,10 @@ struct PanelView: View {
         savedTVs.updateMAC(trimmed, forIP: client.ip)
     }
 
-    private func recordConnectionAndLookupMAC(ip: String) {
-        guard !ip.isEmpty else { return }
-        savedTVs.markConnected(ip: ip)
-        Task {
-            if let mac = await WakeOnLAN.lookupMAC(forIP: ip) {
-                savedTVs.updateMAC(mac, forIP: ip)
-                if ui.macDraft.isEmpty {
-                    ui.macDraft = mac
-                }
-            }
-        }
-    }
-
     private func wakeTV(mac: String) {
-        let sent = WakeOnLAN.send(macAddress: mac, ip: client.ip)
-        ui.wolMessage = sent ? "Wake packet sent — connecting…" : "Failed to send Wake-on-LAN packet."
-        if sent {
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                client.connect()
-            }
-        }
+        ui.wolMessage = client.wake(macAddress: mac)
+            ? "Wake signal sent. Connecting…"
+            : "Failed to send Wake-on-LAN packet."
     }
 
     private func sendPasteText() {

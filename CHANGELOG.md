@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.7.1
+
+- The `⌘⇧T` and pointer capture hotkeys now open the panel, and long panels scroll instead of running off the screen
+- Voice works with Siri and Dictation turned off, asks only for the microphone, and no longer crashes after you allow access
+- The local control server starts reliably. If its port is in use, tvBar tries the next nine and shows the one it chose in Settings
+- `⌘K` puts the cursor in the search field
+- tvBar saves your TV's certificate and MAC address as soon as it connects, and tells you when the TV has "Turn on via Wi-Fi" switched off
+- Sound output shows and offers TV + External Speaker
+- Wake TV appears as soon as the TV is off or in standby, and is also in the right-click menu
+- Say "volume 50", "volume up by 10", "volume down", or "mute" to control the volume by voice
+- Screen Off works on newer LG TVs that need a separate permission for it, and its button now looks like a TV
+- The backlight and energy saving levels show on TVs that hide the picture mode from apps
+- When a TV doesn't let apps change picture or sound settings, or doesn't support Private Listening, tvBar tells you once and hides those controls. Pair again to bring them back
+- Removed Scenes. `⌘K` still finds actions, apps, and inputs, and its button is now a full-width search bar
+
 ## v0.7.0
 
 - tvBar needs macOS 26 or later. Earlier versions still work on macOS 14 and 15

@@ -656,6 +656,7 @@ actor SSAPCLIClient {
                     "WRITE_NOTIFICATION_TOAST", "READ_POWER_STATE",
                     "READ_COUNTRY_INFO", "CONTROL_INPUT_TEXT",
                     "CONTROL_MOUSE_AND_KEYBOARD", "READ_INSTALLED_APPS",
+                    "CONTROL_TV_SCREEN",
                 ],
             ] as [String: Any],
         ]

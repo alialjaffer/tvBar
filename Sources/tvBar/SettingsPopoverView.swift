@@ -10,6 +10,15 @@ struct SettingsPopoverView: View {
 
     private let palette = TVBarPalette.signature
 
+    private var localControlStatus: String {
+        guard let activePort = localControl.activePort else {
+            return "Starting on 127.0.0.1:\(localControl.port)…"
+        }
+        return activePort == localControl.port
+            ? "Listening on 127.0.0.1:\(activePort) · tvbar:// enabled"
+            : "Listening on 127.0.0.1:\(activePort) · \(localControl.port) was in use"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Settings")
@@ -126,7 +135,7 @@ struct SettingsPopoverView: View {
             .help("Write redacted diagnostics to ~/Library/Logs/tvBar/tvbar.log")
 
             // Display controls. Picture Mode and Backlight live in the Picture & Sound card.
-            if client.status == .connected {
+            if client.status == .connected, !client.refusedFeatures.contains(.settings) {
                 Divider().overlay(palette.border.opacity(0.6))
                 Text("Display")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -194,7 +203,7 @@ struct SettingsPopoverView: View {
                     .controlSize(.mini)
                     .tint(palette.good)
             }
-            .help("Expose loopback-only JSON endpoint on 127.0.0.1:\(localControl.port) (no CORS)")
+            .help("Expose loopback-only JSON endpoint on 127.0.0.1:\(localControl.activePort ?? localControl.port) (no CORS)")
 
             if let err = localControl.lastError {
                 Text(err)
@@ -202,9 +211,7 @@ struct SettingsPopoverView: View {
                     .foregroundStyle(palette.critical)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if localControl.isEnabled {
-                Text(localControl.isListening
-                     ? "Listening on 127.0.0.1:\(localControl.port) · tvbar:// enabled"
-                     : "Starting on 127.0.0.1:\(localControl.port)…")
+                Text(localControlStatus)
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.mutedText)
                     .lineLimit(1)

@@ -3,33 +3,21 @@ import AppKit
 @MainActor
 final class StatusBarQuickMenu: NSObject {
     private weak var client: WebOSClient?
+    private weak var savedTVs: SavedTVStore?
     private weak var sleepTimer: SleepTimer?
-    private var eventMonitor: Any?
 
-    init(client: WebOSClient, sleepTimer: SleepTimer) {
+    init(client: WebOSClient, savedTVs: SavedTVStore, sleepTimer: SleepTimer) {
         self.client = client
+        self.savedTVs = savedTVs
         self.sleepTimer = sleepTimer
         super.init()
-        installMonitor()
     }
 
-    private func installMonitor() {
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
-            guard let self,
-                  let contentView = event.window?.contentView,
-                  let button = Self.findStatusBarButton(in: contentView) else {
-                return event
-            }
-            self.showMenu(for: button, event: event)
-            return nil
-        }
-    }
-
-    private func showMenu(for button: NSStatusBarButton, event: NSEvent) {
+    func show(for button: NSStatusBarButton) {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        let isConnected = client?.status == .connected
+        let isConnected = client?.status == .connected && client?.isAsleep != true
 
         let muteTitle = (client?.isMuted == true) ? "Unmute" : "Mute"
         let muteItem = NSMenuItem(title: muteTitle, action: #selector(toggleMute), keyEquivalent: "")
@@ -60,10 +48,16 @@ final class StatusBarQuickMenu: NSObject {
 
         menu.addItem(.separator())
 
-        let powerItem = NSMenuItem(title: "Power Off", action: #selector(powerOffTV), keyEquivalent: "")
-        powerItem.target = self
-        powerItem.isEnabled = isConnected && (client?.isTurningOff != true)
-        menu.addItem(powerItem)
+        if !isConnected, currentMAC != nil {
+            let wakeItem = NSMenuItem(title: "Wake TV", action: #selector(wakeTV), keyEquivalent: "")
+            wakeItem.target = self
+            menu.addItem(wakeItem)
+        } else {
+            let powerItem = NSMenuItem(title: "Power Off", action: #selector(powerOffTV), keyEquivalent: "")
+            powerItem.target = self
+            powerItem.isEnabled = isConnected && (client?.isTurningOff != true)
+            menu.addItem(powerItem)
+        }
 
         menu.addItem(.separator())
 
@@ -71,7 +65,7 @@ final class StatusBarQuickMenu: NSObject {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        NSMenu.popUpContextMenu(menu, with: event, for: button)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
     }
 
     @objc private func toggleMute() {
@@ -91,23 +85,21 @@ final class StatusBarQuickMenu: NSObject {
         sleepTimer?.cancel()
     }
 
+    private var currentMAC: String? {
+        guard let client else { return nil }
+        return savedTVs?.savedTV(forIP: client.ip)?.macAddress
+    }
+
+    @objc private func wakeTV() {
+        guard let currentMAC else { return }
+        client?.wake(macAddress: currentMAC)
+    }
+
     @objc private func powerOffTV() {
         client?.powerOff()
     }
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
-    }
-
-    private static func findStatusBarButton(in view: NSView) -> NSStatusBarButton? {
-        if let button = view as? NSStatusBarButton {
-            return button
-        }
-        for subview in view.subviews {
-            if let button = findStatusBarButton(in: subview) {
-                return button
-            }
-        }
-        return nil
     }
 }

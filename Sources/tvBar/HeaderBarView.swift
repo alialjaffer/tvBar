@@ -71,30 +71,32 @@ struct HeaderBarView: View {
 
             SleepTimerMenu(client: client, sleepTimer: sleepTimer)
 
-            Button {
-                privateListening.toggle(client: client)
-            } label: {
-                Group {
-                    if privateListening.isConnecting {
-                        ProgressView()
-                            .controlSize(.mini)
-                    } else {
-                        Image(systemName: "headphones")
-                            .font(.system(size: 11, weight: .semibold))
+            if !client.refusedFeatures.contains(.privateListening) {
+                Button {
+                    privateListening.toggle(client: client)
+                } label: {
+                    Group {
+                        if privateListening.isConnecting {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "headphones")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
                     }
+                    .frame(width: 26, height: 26)
                 }
-                .frame(width: 26, height: 26)
+                .buttonStyle(TactileKeyButtonStyle(
+                    palette: palette,
+                    isHovered: ui.hoveredID == "private-listening",
+                    isAccent: privateListening.isActive,
+                    cornerRadius: 13
+                ))
+                .onHover { ui.setHover("private-listening", $0) }
+                .disabled(client.status != .connected && !privateListening.isActive && !privateListening.isConnecting)
+                .help(privateListening.isActive ? "Stop Private Listening (TV audio on Mac)" : "Stream TV audio to Mac headphones (Private Listening)")
+                .accessibilityLabel(privateListening.isActive ? "Stop Private Listening" : "Start Private Listening")
             }
-            .buttonStyle(TactileKeyButtonStyle(
-                palette: palette,
-                isHovered: ui.hoveredID == "private-listening",
-                isAccent: privateListening.isActive,
-                cornerRadius: 13
-            ))
-            .onHover { ui.setHover("private-listening", $0) }
-            .disabled(client.status != .connected && !privateListening.isActive && !privateListening.isConnecting)
-            .help(privateListening.isActive ? "Stop Private Listening (TV audio on Mac)" : "Stream TV audio to Mac headphones (Private Listening)")
-            .accessibilityLabel(privateListening.isActive ? "Stop Private Listening" : "Start Private Listening")
 
             Button {
                 ui.showSettings.toggle()

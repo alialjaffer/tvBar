@@ -78,7 +78,13 @@ final class PrivateListening {
                 let rawError = (payload["errorText"] as? String)
                     ?? (msg["error"] as? String)
                     ?? ""
-                self.finishWithError(Self.friendlyErrorMessage(from: rawError), notifyTV: false)
+                if Self.isUnsupported(rawError) {
+                    self.stop(client: client)
+                    client.markRefused(.privateListening)
+                } else {
+                    let detail = rawError.isEmpty ? "The TV gave no reason." : rawError
+                    self.finishWithError("Private Listening failed: \(detail)", notifyTV: false)
+                }
                 return
             }
 
@@ -227,22 +233,10 @@ final class PrivateListening {
         return nil
     }
 
-    private static func friendlyErrorMessage(from raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if trimmed.isEmpty
-            || lower.contains("404")
-            || lower.contains("no such service")
-            || lower.contains("not found")
-            || lower.contains("not supported")
-            || lower.contains("unsupported")
-            || lower.contains("permission")
-            || lower.contains("denied")
-            || lower.contains("401")
-            || lower.contains("403") {
-            return "Private Listening is not supported on this TV."
-        }
-        return "Private Listening failed: \(trimmed)"
+    nonisolated static func isUnsupported(_ error: String) -> Bool {
+        let lower = error.lowercased()
+        return ["401", "403", "404", "no such service", "not found", "not supported", "unsupported", "permission", "denied", "invalid param"]
+            .contains { lower.contains($0) }
     }
 }
 

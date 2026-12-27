@@ -320,18 +320,6 @@ final class GlobalHotkey {
         }
     }
 
-    static func toggleMenuBarExtra() {
-        NSApp.activate(ignoringOtherApps: true)
-        for window in NSApp.windows {
-            guard let contentView = window.contentView,
-                  let button = findStatusBarButton(in: contentView) else {
-                continue
-            }
-            button.performClick(nil)
-            return
-        }
-    }
-
     private static let eventHandler: EventHandlerUPP = { _, event, userData in
         guard let event, let userData else {
             return OSStatus(eventNotHandledErr)
@@ -363,17 +351,5 @@ final class GlobalHotkey {
             instance.handlers[action]?()
             return OSStatus(noErr)
         }
-    }
-
-    private static func findStatusBarButton(in view: NSView) -> NSStatusBarButton? {
-        if let button = view as? NSStatusBarButton {
-            return button
-        }
-        for subview in view.subviews {
-            if let button = findStatusBarButton(in: subview) {
-                return button
-            }
-        }
-        return nil
     }
 }

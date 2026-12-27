@@ -1,80 +1,55 @@
 import SwiftUI
 
-struct ScenesStripView: View {
-    let client: WebOSClient
+struct CommandAction: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let symbol: String
+    let run: @MainActor () -> Void
+}
+
+struct CommandPaletteButton: View {
     @Bindable var ui: PanelState
-    @Bindable var sceneStore: SceneStore
 
     private let palette = TVBarPalette.signature
 
     var body: some View {
-        let isOffline = client.status != .connected
-
-        return HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(sceneStore.scenes) { scene in
-                        let isRunning = sceneStore.runningSceneId == scene.id
-                        let hoverKey = "scene-\(scene.id)"
-                        Button {
-                            sceneStore.run(scene, client: client)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: scene.symbol)
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(scene.name)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 8.5)
-                            .padding(.vertical, 5)
-                        }
-                        .buttonStyle(TactileKeyButtonStyle(
-                            palette: palette,
-                            isHovered: ui.hoveredID == hoverKey,
-                            isAccent: isRunning,
-                            cornerRadius: 8
-                        ))
-                        .onHover { ui.setHover(hoverKey, $0) }
-                        .help(scene.steps.map(\.summary).joined(separator: " · "))
-                    }
-                }
+        Button {
+            ui.commandQuery = ""
+            ui.showCommandPalette.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("Search actions, apps, and inputs")
+                    .font(.system(size: 11, weight: .medium))
+                Spacer()
+                Text("⌘K")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.mutedText)
             }
-            .opacity(isOffline ? 0.45 : 1.0)
-            .disabled(isOffline)
-
-            Button {
-                ui.commandQuery = ""
-                ui.showCommandPalette.toggle()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text("⌘K")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-            }
-            .buttonStyle(TactileKeyButtonStyle(
-                palette: palette,
-                isHovered: ui.hoveredID == "cmd-palette",
-                isAccent: ui.showCommandPalette,
-                cornerRadius: 8
-            ))
-            .onHover { ui.setHover("cmd-palette", $0) }
-            .keyboardShortcut("k", modifiers: .command)
-            .help("Open Command Palette (⌘K)")
-            .accessibilityLabel("Command Palette")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
         }
-    }}
+        .buttonStyle(TactileKeyButtonStyle(
+            palette: palette,
+            isHovered: ui.hoveredID == "cmd-palette",
+            isAccent: ui.showCommandPalette,
+            cornerRadius: 10
+        ))
+        .onHover { ui.setHover("cmd-palette", $0) }
+        .keyboardShortcut("k", modifiers: .command)
+        .help("Open Command Palette (⌘K)")
+        .accessibilityLabel("Command Palette")
+    }
+}
 
 struct CommandPaletteView: View {
     let client: WebOSClient
     @Bindable var ui: PanelState
-    @Bindable var sceneStore: SceneStore
     @Bindable var sleepTimer: SleepTimer
     @Bindable var privateListening: PrivateListening
+    @FocusState private var isSearchFocused: Bool
 
     private let palette = TVBarPalette.signature
 
@@ -91,18 +66,10 @@ struct CommandPaletteView: View {
             CommandAction(
                 id: "act.screen",
                 title: client.isScreenOff ? "Turn Screen On" : "Turn Screen Off",
-                subtitle: "OLED Blanking",
-                symbol: client.isScreenOff ? "sun.max.fill" : "moon.zzz.fill"
+                subtitle: "Sound keeps playing",
+                symbol: client.isScreenOff ? "tv" : "tv.slash"
             ) {
                 client.toggleScreen()
-            },
-            CommandAction(
-                id: "act.private-listening",
-                title: privateListening.isActive ? "Stop Private Listening" : "Start Private Listening",
-                subtitle: "Stream TV audio to Mac",
-                symbol: "headphones"
-            ) {
-                privateListening.toggle(client: client)
             },
             CommandAction(
                 id: "act.sleep-30",
@@ -134,15 +101,15 @@ struct CommandPaletteView: View {
             },
         ]
 
-        for scene in sceneStore.scenes {
+        if !client.refusedFeatures.contains(.privateListening) {
             items.append(
                 CommandAction(
-                    id: "scene.\(scene.id)",
-                    title: scene.name,
-                    subtitle: "Scene · \(scene.steps.map(\.summary).joined(separator: ", "))",
-                    symbol: scene.symbol
+                    id: "act.private-listening",
+                    title: privateListening.isActive ? "Stop Private Listening" : "Start Private Listening",
+                    subtitle: "Stream TV audio to Mac",
+                    symbol: "headphones"
                 ) {
-                    sceneStore.run(scene, client: client)
+                    privateListening.toggle(client: client)
                 }
             )
         }
@@ -183,6 +150,7 @@ struct CommandPaletteView: View {
             action.title.lowercased().contains(q) || action.subtitle.lowercased().contains(q)
         }
     }
+
     var body: some View {
         let matches = filteredCommandActions
 
@@ -198,10 +166,14 @@ struct CommandPaletteView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(palette.accent)
-                    TextField("Search actions, scenes, apps, inputs…", text: $ui.commandQuery)
+                    TextField("Search actions, apps, inputs…", text: $ui.commandQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(palette.text)
+                        .focused($isSearchFocused)
+                        .onAppear {
+                            Task { isSearchFocused = true }
+                        }
                         .onSubmit {
                             if let first = matches.first {
                                 first.run()
@@ -277,4 +249,5 @@ struct CommandPaletteView: View {
             .padding(.horizontal, 12)
             .padding(.top, 46)
         }
-    }}
+    }
+}

@@ -13,6 +13,7 @@ struct CaptureTrackpadView: NSViewRepresentable {
         view.client = client
         view.sensitivity = sensitivity
         view.forceTyping = forceTyping
+        view.capturesWhenShown = isCaptured
         view.onCaptureChanged = { captured in
             DispatchQueue.main.async {
                 if isCaptured != captured {
@@ -38,6 +39,7 @@ final class CaptureNSView: NSView {
     var sensitivity: Double = 1.6
     var forceTyping: Bool = false
     var onCaptureChanged: ((Bool) -> Void)?
+    var capturesWhenShown = false
 
     private(set) var isCapturing = false
     private var isMouseDown = false
@@ -61,6 +63,13 @@ final class CaptureNSView: NSView {
             return
         }
         window.acceptsMouseMovedEvents = true
+        if capturesWhenShown {
+            capturesWhenShown = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil else { return }
+                self.startCapture()
+            }
+        }
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification,
             object: window,
@@ -142,7 +151,7 @@ final class CaptureNSView: NSView {
             }
         }
 
-        // Local event monitor guarantees 100% reliable deltaX/deltaY & keys inside MenuBarExtra popovers
+        // Local event monitor guarantees 100% reliable deltaX/deltaY & keys inside the menu bar panel
         let mask: NSEvent.EventTypeMask = [
             .mouseMoved, .leftMouseDragged, .rightMouseDragged,
             .leftMouseDown, .leftMouseUp, .rightMouseDown,

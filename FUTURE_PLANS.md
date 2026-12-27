@@ -1,9 +1,9 @@
 # tvBar Future Plans
 
-A roadmap of self-contained native features, UX refinements, and engineering improvements for **tvBar**. Status below reflects `v0.7.0`, built on the live `v0.6.1` release.
+A roadmap of self-contained native features, UX refinements, and engineering improvements for **tvBar**. Status below reflects `v0.7.1`.
 
 All items are scoped to tvBar's core constraints:
-- **macOS 26+ & Swift 6** (`@Observable`, `MenuBarExtra(.window)`). `Package.swift` and `Info.plist` require macOS 26 since v0.7.0, so new work may use macOS 26 APIs
+- **macOS 26+ & Swift 6** (`@Observable`, SwiftUI in an AppKit menu bar panel). `Package.swift` and `Info.plist` require macOS 26 since v0.7.0, so new work may use macOS 26 APIs
 - **Zero external SwiftPM dependencies** (built-in Apple frameworks only)
 - **Unsigned / ad-hoc local builds** (`codesign --sign -`, no Apple Developer Team ID, no notarization, no entitlements requiring a signing team, no Accessibility/TCC permissions that reset on rebuild)
 - **Local-only privacy** (no cloud services, analytics, or `sudo`)
@@ -17,7 +17,7 @@ All items are scoped to tvBar's core constraints:
 - Sleep Timer, right-click menu bar quick menu, and Private Listening (SoundShare audio to the Mac)
 
 ### v0.6.1
-- Picture & Sound presets (Picture Mode pills, OLED backlight slider, Sound Mode picker) and one-click Scenes
+- Picture & Sound presets (Picture Mode pills, OLED backlight slider, Sound Mode picker) and one-click Scenes (Scenes removed after v0.7.0)
 - `⌘K` Command Palette for actions, scenes, apps, and HDMI inputs
 - Bundled `tvbar` CLI helper (`Sources/tvBarCLI`, `tvbar-cli` product)
 - DHCP UUID auto-follow: saved TVs track their SSDP UUID and follow the TV to a new IP, migrating the pairing key
@@ -44,30 +44,31 @@ All items are scoped to tvBar's core constraints:
 | 3.1 Unit tests | `tvBarTests` target and `make test` |
 | 3.2 Release & install hygiene | `install-app.sh --check`, `build-app.sh --archive` with `SHA256SUMS`, single-instance guard |
 
+### v0.7.1
+- Menu bar icon and panel owned by tvBar (`MenuBarPanelController`), so global hotkeys can open the panel
+- Voice through `DictationTranscriber`, which works with Siri and Dictation off, plus spoken volume amounts
+- Wake TV in standby, the Screen Off permission, and controls that hide when a TV refuses them
+- Local control server port fallback. Scenes removed
+
 ---
 
 ## 2. Remaining Ideas
 
-### 2.1 Scenes in the Control Plane
-- **Goal:** Add `tvbar://scene/<name>` and a `scene` command for `POST /cmd` so Shortcuts, Raycast, and Stream Deck can run the same Scenes as the panel and the Command Palette.
-- **Target files:** `Sources/tvBar/LocalControlServer.swift`, `Sources/tvBar/SceneStore.swift`, `Sources/tvBar/tvBarApp.swift`
-- **Effort:** Small
-- **Constraints:** Keep the loopback-only, JSON-only, no-CORS, 64 KiB rules.
-
-### 2.2 Scene Editor and Triggers
-- **Goal:** Edit, add, and reorder Scenes in the UI, and optionally run one when the Mac wakes or a display connects.
-- **Target files:** `Sources/tvBar/SceneStore.swift`, new view file
-- **Effort:** Medium
-- **Constraints:** Use only `NSWorkspace` notifications. No Accessibility APIs.
-
-### 2.3 Global Hotkey for the Command Palette
+### 2.1 Global Hotkey for the Command Palette
 - **Goal:** Add a configurable Carbon hotkey that opens the panel with the `⌘K` palette focused.
 - **Target files:** `Sources/tvBar/GlobalHotkey.swift`, `Sources/tvBar/PanelView.swift`
 - **Effort:** Small
 - **Constraints:** Keep using `RegisterEventHotKey`.
 
-### 2.4 Tests for the v0.6.x Features
-- **Goal:** Add unit tests for `SceneStore` step encoding, `SleepTimer` countdown, and `tvbar` CLI argument parsing.
+### 2.2 Siri and Shortcuts Actions (Parked)
+- **Goal:** Control the TV by asking Siri, and show tvBar actions in Shortcuts and Spotlight.
+- **Target files:** New App Intents file, `scripts/build-app.sh`
+- **Effort:** Medium
+- **Constraints:** App Intents need metadata from `appintentsmetadataprocessor`, which comes with Xcode and not with the Command Line Tools. Source and Homebrew builds would need that metadata prepared in advance. Check first that Siri accepts it from an ad-hoc signed app.
+- **Until then:** A Shortcut that opens a `tvbar://` link can be run by name with Siri.
+
+### 2.3 Tests for the v0.6.x Features
+- **Goal:** Add unit tests for `SleepTimer` countdown, and `tvbar` CLI argument parsing.
 - **Target files:** `Tests/tvBarTests/`
 - **Effort:** Small–Medium
 - **Constraints:** Run through `scripts/swiftpm.sh test`.

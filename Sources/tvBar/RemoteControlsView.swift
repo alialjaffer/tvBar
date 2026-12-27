@@ -302,11 +302,9 @@ struct RemoteControlsView: View {
 
     private var soundOutputMenu: some View {
         Menu {
-            Button("TV Speaker") { client.setSoundOutput("tv_speaker") }
-            Button("HDMI ARC") { client.setSoundOutput("external_arc") }
-            Button("Optical") { client.setSoundOutput("external_optical") }
-            Button("Bluetooth Soundbar") { client.setSoundOutput("bt_soundbar") }
-            Button("Headphones") { client.setSoundOutput("headphone") }
+            ForEach(SoundOutput.allCases) { output in
+                Button(output.title) { client.setSoundOutput(output.rawValue) }
+            }
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: soundOutputSymbol)

@@ -198,6 +198,7 @@ final class LocalControlServer {
     static let enabledKey = "tvbar.localControlEnabled"
     static let portKey = "tvbar.localControlPort"
     static let defaultPort: UInt16 = 47821
+    static let portAttempts = 10
     nonisolated static let loopbackHost = "127.0.0.1"
     nonisolated static let maxBodyBytes = 65_536
 
@@ -222,6 +223,7 @@ final class LocalControlServer {
     }
 
     private(set) var isListening = false
+    private(set) var activePort: UInt16?
     private(set) var lastError: String?
 
     @ObservationIgnored
@@ -235,6 +237,12 @@ final class LocalControlServer {
 
     @ObservationIgnored
     private var listener: NWListener?
+
+    @ObservationIgnored
+    private var closingListener: NWListener?
+
+    @ObservationIgnored
+    private var startsAfterClose = false
 
     @ObservationIgnored
     nonisolated private let queue = DispatchQueue(label: "tvbar.local-control")
@@ -266,9 +274,19 @@ final class LocalControlServer {
             return
         }
 
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            lastError = "Invalid port \(port)"
-            isListening = false
+        lastError = nil
+        // A cancelled listener holds its port until it reports .cancelled.
+        if closingListener != nil {
+            startsAfterClose = true
+            return
+        }
+        let last = min(Int(port) + Self.portAttempts - 1, Int(UInt16.max))
+        listen(on: (Int(port)...last).map(UInt16.init))
+    }
+
+    private func listen(on candidates: [UInt16]) {
+        guard let candidate = candidates.first, let nwPort = NWEndpoint.Port(rawValue: candidate) else {
+            fail("Every port from \(port) to \(min(Int(port) + Self.portAttempts - 1, Int(UInt16.max))) is in use.")
             return
         }
 
@@ -278,23 +296,10 @@ final class LocalControlServer {
 
         do {
             let newListener = try NWListener(using: params)
-            newListener.stateUpdateHandler = { [weak self] state in
+            newListener.stateUpdateHandler = { [weak self, weak newListener] state in
                 Task { @MainActor [weak self] in
-                    guard let self, self.listener === newListener else { return }
-                    switch state {
-                    case .ready:
-                        self.isListening = true
-                        self.lastError = nil
-                        DiagnosticsLog.log("http", "Local control listening on \(Self.loopbackHost):\(self.port)")
-                    case .failed(let err):
-                        self.isListening = false
-                        self.lastError = err.localizedDescription
-                        DiagnosticsLog.log("http", "Local control failed: \(err.localizedDescription)")
-                    case .cancelled:
-                        self.isListening = false
-                    default:
-                        break
-                    }
+                    guard let self, let newListener else { return }
+                    self.handle(state, of: newListener, port: candidate, remaining: Array(candidates.dropFirst()))
                 }
             }
             newListener.newConnectionHandler = { [weak self] connection in
@@ -303,16 +308,56 @@ final class LocalControlServer {
             listener = newListener
             newListener.start(queue: queue)
         } catch {
-            lastError = error.localizedDescription
-            isListening = false
-            DiagnosticsLog.log("http", "Failed to start local control: \(error.localizedDescription)")
+            fail(error.localizedDescription)
         }
     }
 
+    private func handle(_ state: NWListener.State, of source: NWListener, port candidate: UInt16, remaining: [UInt16]) {
+        if source === closingListener {
+            guard case .cancelled = state else { return }
+            closingListener = nil
+            if startsAfterClose {
+                startsAfterClose = false
+                start()
+            }
+            return
+        }
+        guard source === listener else { return }
+        switch state {
+        case .ready:
+            isListening = true
+            activePort = candidate
+            DiagnosticsLog.log("http", "Local control listening on \(Self.loopbackHost):\(candidate)")
+        case .failed(let error):
+            source.cancel()
+            listener = nil
+            isListening = false
+            activePort = nil
+            if case .posix(.EADDRINUSE) = error {
+                DiagnosticsLog.log("http", "Port \(candidate) is in use")
+                listen(on: remaining)
+            } else {
+                fail(error.localizedDescription)
+            }
+        default:
+            break
+        }
+    }
+
+    private func fail(_ message: String) {
+        lastError = message
+        DiagnosticsLog.log("http", "Local control failed: \(message)")
+    }
+
     func stop() {
-        listener?.cancel()
+        startsAfterClose = false
+        if let listener {
+            closingListener = listener
+            listener.cancel()
+        }
         listener = nil
         isListening = false
+        activePort = nil
     }
 
     func handleHTTPRequest(rawData: Data) -> LocalControlHTTPResponse {

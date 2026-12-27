@@ -4,6 +4,13 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var onOpenURL: ((URL) -> Void)?
+    var onLaunch: (() -> Void)?
+    var menuBar: MenuBarPanelController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        onLaunch?()
+        onLaunch = nil
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
@@ -22,11 +29,11 @@ struct tvBarApp: App {
     private let discovery: TVDiscovery
     private let voice: VoiceController
     private let powerSync: PowerSync
+    private let identity: TVIdentityCoordinator
     private let appIcons: AppIconCache
     private let favorites: FavoriteAppsStore
     private let sleepTimer: SleepTimer
     private let privateListening: PrivateListening
-    private let sceneStore: SceneStore
     private let quickMenu: StatusBarQuickMenu
     private let hotkey: GlobalHotkey
     private let localControl: LocalControlServer
@@ -51,14 +58,14 @@ struct tvBarApp: App {
         let favorites = FavoriteAppsStore()
         let sleepTimer = SleepTimer()
         let privateListening = PrivateListening()
-        let sceneStore = SceneStore()
-        let quickMenu = StatusBarQuickMenu(client: client, sleepTimer: sleepTimer)
+        let quickMenu = StatusBarQuickMenu(client: client, savedTVs: savedTVs, sleepTimer: sleepTimer)
         powerSync.attach(client: client, savedTVs: savedTVs)
+        let identity = TVIdentityCoordinator(client: client, savedTVs: savedTVs)
         discovery.attach(savedTVs: savedTVs, client: client)
         let hotkey = GlobalHotkey { action in
             switch action {
-            case .togglePopover:
-                GlobalHotkey.toggleMenuBarExtra()
+            case .togglePopover, .startPointerCapture:
+                break
             case .toggleScreenOff:
                 client.toggleScreen()
             case .mute:
@@ -67,9 +74,6 @@ struct tvBarApp: App {
                 if let macInputId = savedTVs.savedTV(forIP: client.ip)?.macInputId, !macInputId.isEmpty {
                     client.switchInput(macInputId)
                 }
-            case .startPointerCapture:
-                GlobalHotkey.toggleMenuBarExtra()
-                ui.isCaptured = true
             }
         }
         let localControl = LocalControlServer()
@@ -121,11 +125,11 @@ struct tvBarApp: App {
         self.discovery = discovery
         self.voice = voice
         self.powerSync = powerSync
+        self.identity = identity
         self.appIcons = appIcons
         self.favorites = favorites
         self.sleepTimer = sleepTimer
         self.privateListening = privateListening
-        self.sceneStore = sceneStore
         self.quickMenu = quickMenu
         self.hotkey = hotkey
         self.localControl = localControl
@@ -137,35 +141,53 @@ struct tvBarApp: App {
             DiagnosticsLog.log("control", "Executing URL command: \(cmd.logDescription)")
             _ = executeCommand(cmd)
         }
+        appDelegate.onLaunch = { [appDelegate] in
+            let menuBar = MenuBarPanelController(
+                content: {
+                    AnyView(
+                        PanelView(
+                            client: client,
+                            ui: ui,
+                            updates: updates,
+                            savedTVs: savedTVs,
+                            discovery: discovery,
+                            voice: voice,
+                            powerSync: powerSync,
+                            appIcons: appIcons,
+                            favorites: favorites,
+                            sleepTimer: sleepTimer,
+                            privateListening: privateListening,
+                            hotkey: hotkey,
+                            localControl: localControl
+                        )
+                    )
+                },
+                banner: { AnyView(NoticeBanner(client: client)) },
+                onSecondaryClick: { quickMenu.show(for: $0) }
+            )
+            appDelegate.menuBar = menuBar
+            Self.updateIcon(of: menuBar, client: client)
+            hotkey.setActionHandler(.togglePopover) { menuBar.toggle() }
+            hotkey.setActionHandler(.startPointerCapture) {
+                menuBar.close()
+                ui.isCaptured = true
+                menuBar.open()
+            }
+        }
         client.connect()
         discovery.scan()
         updates.start()
-        if localControl.isEnabled {
-            localControl.start()
-        }
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            PanelView(
-                client: client,
-                ui: ui,
-                updates: updates,
-                savedTVs: savedTVs,
-                discovery: discovery,
-                voice: voice,
-                powerSync: powerSync,
-                appIcons: appIcons,
-                favorites: favorites,
-                sleepTimer: sleepTimer,
-                privateListening: privateListening,
-                sceneStore: sceneStore,
-                hotkey: hotkey,
-                localControl: localControl
-            )
-        } label: {
-            Image(nsImage: MenuBarIcon.remote(connected: client.status == .connected))
+        Settings { EmptyView() }
+    }
+
+    private static func updateIcon(of menuBar: MenuBarPanelController, client: WebOSClient) {
+        withObservationTracking {
+            menuBar.setImage(MenuBarIcon.remote(connected: client.status == .connected))
+        } onChange: {
+            Task { @MainActor in updateIcon(of: menuBar, client: client) }
         }
-        .menuBarExtraStyle(.window)
     }
 }

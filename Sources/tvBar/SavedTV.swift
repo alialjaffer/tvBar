@@ -11,6 +11,7 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
     var macInputId: String?
     var uuid: String?
     var tlsCertFingerprint: String?
+    var refusedFeatures: Set<TVFeature> = []
 
     init(
         id: String? = nil,
@@ -43,6 +44,7 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
         self.macInputId = try container.decodeIfPresent(String.self, forKey: .macInputId)
         self.uuid = try container.decodeIfPresent(String.self, forKey: .uuid)
         self.tlsCertFingerprint = try container.decodeIfPresent(String.self, forKey: .tlsCertFingerprint)
+        self.refusedFeatures = (try? container.decodeIfPresent(Set<TVFeature>.self, forKey: .refusedFeatures)) ?? []
     }
 }
 
@@ -236,6 +238,7 @@ final class SavedTVStore {
     func clearIdentity(id: String, clearMAC: Bool = false) {
         guard let index = savedTVs.firstIndex(where: { $0.id == id }) else { return }
         savedTVs[index].tlsCertFingerprint = nil
+        savedTVs[index].refusedFeatures = []
         if clearMAC {
             savedTVs[index].macAddress = nil
         }
@@ -252,6 +255,12 @@ final class SavedTVStore {
         if savedTVs.count != beforeCount {
             save()
         }
+    }
+
+    func markRefused(_ feature: TVFeature, forIP ip: String) {
+        guard let index = savedTVs.firstIndex(where: { $0.ip == ip }) else { return }
+        savedTVs[index].refusedFeatures.insert(feature)
+        save()
     }
 
     func markConnected(ip: String) {

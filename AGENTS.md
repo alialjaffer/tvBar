@@ -36,7 +36,10 @@ Run `make uninstall`. It stops `tvBar` and deletes `/Applications/tvBar.app`.
 | `Sources/tvBar/Palette.swift` | Cursor Buddy single-theme palette |
 | `Sources/tvBar/MenuBarIcon.swift` | Custom `NSBezierPath` template menu bar icon |
 | `Sources/tvBar/UpdateModel.swift` | Git checkout & GitHub Releases update checker |
-| `Sources/tvBar/tvBarApp.swift` | `@main` `MenuBarExtra` entry point |
+| `Sources/tvBar/tvBarApp.swift` | `@main` entry point that connects the models, menu bar icon, and panel |
+| `Sources/tvBar/MenuBarPanelController.swift` | Menu bar icon and the panel window it opens |
+| `Sources/tvBar/TVIdentityCoordinator.swift` | Saves each TV's certificate and MAC address |
+| `Sources/tvBar/SpeechListener.swift` | Microphone capture and on-device speech recognition |
 | `Sources/MakeIcon/main.swift` | Renders `Resources/AppIcon.svg` into `AppIcon.iconset` |
 
 - Build with `scripts/swiftpm.sh`, not with `swift` directly.

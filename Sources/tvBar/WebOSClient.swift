@@ -108,6 +108,7 @@ final class WebOSClient {
     var tvModelName: String?
     var isScreenOff = false
     var powerState: String?
+    private(set) var isAsleep = false
     var runningAppIDs: Set<String> = []
     var energySaving: String?
     var isAwaitingPin = false
@@ -125,6 +126,20 @@ final class WebOSClient {
     var identityMismatch: IdentityMismatch?
     var expectedFingerprintForIP: ((String) -> String?)?
     var onFingerprintObserved: ((String, String) -> Void)?
+    var onConnected: ((String) -> Void)?
+    var onFeatureRefused: ((String, TVFeature) -> Void)?
+    var wakeOnWiFiDisabled = false
+    var refusedFeatures: Set<TVFeature> = []
+    private(set) var notice: String?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var confirmedSettings = ConfirmedSettings()
+
+    private struct ConfirmedSettings {
+        var pictureMode: String?
+        var backlight: Int?
+        var soundMode: String?
+        var energySaving: String?
+    }
     var onForgetIdentity: ((String) -> Void)?
 
     private var ssapSession: URLSession?
@@ -268,6 +283,7 @@ final class WebOSClient {
         foregroundAppId = nil
         runningAppIDs.removeAll()
         powerState = nil
+        isAsleep = false
         isScreenOff = false
     }
 
@@ -417,6 +433,7 @@ final class WebOSClient {
         foregroundAppId = nil
         runningAppIDs.removeAll()
         powerState = nil
+        isAsleep = false
         isScreenOff = false
         isAwaitingPin = false
         if !intentionalDisconnect {
@@ -566,6 +583,7 @@ final class WebOSClient {
             subscribeRunningApps()
             subscribePowerState()
             startKeepalive(generation: gen)
+            onConnected?(ip)
             return
         }
 
@@ -755,24 +773,13 @@ final class WebOSClient {
     }
 
     private func subscribePictureAndSoundSettings() {
-        subscribe(
-            uri: "ssap://settings/getSystemSettings",
-            payload: ["category": "picture", "keys": ["pictureMode", "backlight", "energySaving"]]
-        ) { [weak self] msg in
-            guard let self,
-                  let payload = msg["payload"] as? [String: Any],
-                  let settings = payload["settings"] as? [String: Any] else { return }
-            if let mode = settings["pictureMode"] as? String, !mode.isEmpty {
-                self.pictureMode = mode
-            }
-            if let saving = settings["energySaving"] as? String, !saving.isEmpty {
-                self.energySaving = saving
-            }
-            if let level = settings["backlight"] as? Int {
-                self.backlight = level
-            } else if let levelStr = settings["backlight"] as? String,
-                      let level = Int(levelStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                self.backlight = level
+        // One refused key makes the TV reject the whole request, so each key gets its own.
+        for key in ["pictureMode", "backlight", "energySaving"] {
+            subscribe(
+                uri: "ssap://settings/getSystemSettings",
+                payload: ["category": "picture", "keys": [key]]
+            ) { [weak self] msg in
+                self?.applyPictureSettings(from: msg)
             }
         }
 
@@ -785,7 +792,29 @@ final class WebOSClient {
                   let settings = payload["settings"] as? [String: Any] else { return }
             if let mode = settings["soundMode"] as? String, !mode.isEmpty {
                 self.soundMode = mode
+                self.confirmedSettings.soundMode = mode
             }
+        }
+    }
+
+    func applyPictureSettings(from msg: [String: Any]) {
+        guard let payload = msg["payload"] as? [String: Any],
+              let settings = payload["settings"] as? [String: Any] else { return }
+        if let mode = settings["pictureMode"] as? String, !mode.isEmpty {
+            pictureMode = mode
+            confirmedSettings.pictureMode = mode
+        }
+        if let saving = settings["energySaving"] as? String, !saving.isEmpty {
+            energySaving = saving
+            confirmedSettings.energySaving = saving
+        }
+        if let level = settings["backlight"] as? Int {
+            backlight = level
+            confirmedSettings.backlight = level
+        } else if let levelStr = settings["backlight"] as? String,
+                  let level = Int(levelStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            backlight = level
+            confirmedSettings.backlight = level
         }
     }
 
@@ -1036,6 +1065,14 @@ final class WebOSClient {
         }
     }
 
+    func adjustVolume(by step: Int) {
+        guard let volume else {
+            button(step > 0 ? "VOLUMEUP" : "VOLUMEDOWN")
+            return
+        }
+        endVolumeDrag(finalLevel: volume + step)
+    }
+
     func endVolumeDrag(finalLevel: Int) {
         let clamped = max(0, min(100, finalLevel))
         volumeThrottleTask?.cancel()
@@ -1050,7 +1087,11 @@ final class WebOSClient {
     func setSoundOutput(_ output: String) {
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        request(uri: "ssap://audio/changeSoundOutput", payload: ["output": trimmed])
+        request(uri: "ssap://audio/changeSoundOutput", payload: ["output": trimmed]) { [weak self] msg in
+            guard Self.isSSAPError(msg) else { return }
+            let name = SoundOutput(rawValue: trimmed)?.title ?? trimmed
+            self?.showNotice("Your TV couldn't switch to \(name). Check that it is connected.")
+        }
     }
 
     func setPictureMode(_ mode: String) {
@@ -1080,8 +1121,71 @@ final class WebOSClient {
         ]
         request(uri: "ssap://settings/setSystemSettings", payload: payload) { [weak self] msg in
             guard let self else { return }
-            if Self.isSSAPError(msg) {
-                self.request(uri: "ssap://com.webos.settingsservice/setSystemSettings", payload: payload)
+            guard Self.isSSAPError(msg) else {
+                self.confirmCurrentSettings(keys: Array(settings.keys))
+                return
+            }
+            self.request(uri: "ssap://com.webos.settingsservice/setSystemSettings", payload: payload) { [weak self] fallback in
+                guard let self else { return }
+                guard Self.isSSAPError(fallback) else {
+                    self.confirmCurrentSettings(keys: Array(settings.keys))
+                    return
+                }
+                DiagnosticsLog.log("display", "TV refused \(settings.keys.sorted().joined(separator: ",")): \(msg["error"] as? String ?? "unknown")")
+                self.restoreConfirmedSettings(keys: Array(settings.keys))
+                if Self.isPermissionError(msg) {
+                    self.markRefused(.settings)
+                } else {
+                    self.showNotice("Your TV didn't accept this setting.")
+                }
+            }
+        }
+    }
+
+    func markRefused(_ feature: TVFeature) {
+        refusedFeatures.insert(feature)
+        onFeatureRefused?(ip, feature)
+        showNotice(feature.refusalNotice)
+    }
+
+    nonisolated static func isPermissionError(_ msg: [String: Any]) -> Bool {
+        let error = (msg["error"] as? String ?? "").lowercased()
+        return error.contains("401") || error.contains("permission")
+    }
+
+    private func confirmCurrentSettings(keys: [String]) {
+        if keys.contains("pictureMode") { confirmedSettings.pictureMode = pictureMode }
+        if keys.contains("backlight") { confirmedSettings.backlight = backlight }
+        if keys.contains("soundMode") { confirmedSettings.soundMode = soundMode }
+        if keys.contains("energySaving") { confirmedSettings.energySaving = energySaving }
+    }
+
+    private func restoreConfirmedSettings(keys: [String]) {
+        if keys.contains("pictureMode") { pictureMode = confirmedSettings.pictureMode }
+        if keys.contains("backlight") { backlight = confirmedSettings.backlight }
+        if keys.contains("soundMode") { soundMode = confirmedSettings.soundMode }
+        if keys.contains("energySaving") { energySaving = confirmedSettings.energySaving }
+    }
+
+    private func showNotice(_ message: String) {
+        notice = message
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
+    }
+
+    func fetchNetworkInfo(completion: @escaping (TVNetworkInfo) -> Void) {
+        request(uri: "ssap://com.webos.service.connectionmanager/getinfo") { [weak self] infoMsg in
+            guard let self else { return }
+            let interfaces = infoMsg["payload"] as? [String: Any] ?? [:]
+            self.request(uri: "ssap://com.webos.service.connectionmanager/getstatus") { [weak self] statusMsg in
+                let status = statusMsg["payload"] as? [String: Any] ?? [:]
+                let info = TVNetworkInfo.parse(interfaces: interfaces, status: status)
+                self?.wakeOnWiFiDisabled = info.wakeOnWiFiDisabled
+                completion(info)
             }
         }
     }
@@ -1142,6 +1246,13 @@ final class WebOSClient {
         ]
     }
 
+    static func isAsleep(powerPayload payload: [String: Any]) -> Bool {
+        let state = (payload["state"] as? String ?? "").lowercased()
+        let processing = (payload["processing"] as? String ?? "").lowercased()
+        return state.contains("standby") || state.contains("suspend") || state.contains("power off")
+            || processing.contains("suspend") || processing.contains("power off")
+    }
+
     func subscribePowerState() {
         let legacyURI = "ssap://com.webos.service.tv.power/getPowerState"
         let modernURI = "ssap://com.webos.service.tvpower/power/getPowerState"
@@ -1150,6 +1261,7 @@ final class WebOSClient {
             guard let self, let parsed = Self.parsePowerState(from: msg) else { return }
             self.powerState = parsed.state
             self.isScreenOff = parsed.isScreenOff
+            self.isAsleep = Self.isAsleep(powerPayload: msg["payload"] as? [String: Any] ?? [:])
             DiagnosticsLog.log("power", "TV powerState=\(parsed.state) isScreenOff=\(parsed.isScreenOff)")
         }
     }
@@ -1201,6 +1313,7 @@ final class WebOSClient {
                 self.request(uri: legacyURI, payload: payload) { [weak self] fallbackMsg in
                     if Self.isSSAPError(fallbackMsg) {
                         self?.isScreenOff = previous
+                        self?.showNotice("Your TV couldn't turn its screen \(off ? "off" : "on").")
                     }
                 }
             }
@@ -1216,7 +1329,21 @@ final class WebOSClient {
             self.isTurningOff = false
             self.turningOffTask = nil
         }
-        request(uri: "ssap://system/turnOff", payload: [:])
+        request(uri: "ssap://system/turnOff", payload: [:]) { [weak self] msg in
+            guard !Self.isSSAPError(msg) else { return }
+            self?.isAsleep = true
+        }
+    }
+
+    @discardableResult
+    func wake(macAddress: String) -> Bool {
+        guard WakeOnLAN.send(macAddress: macAddress, ip: ip) else { return false }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.status != .connected || self.isAsleep else { return }
+            self.connect()
+        }
+        return true
     }
 
     func showToast(_ message: String) {
@@ -1269,6 +1396,7 @@ final class WebOSClient {
                 "WRITE_NOTIFICATION_TOAST", "READ_POWER_STATE",
                 "READ_COUNTRY_INFO", "CONTROL_INPUT_TEXT",
                 "CONTROL_MOUSE_AND_KEYBOARD", "READ_INSTALLED_APPS",
+                "READ_SETTINGS", "WRITE_SETTINGS", "CONTROL_TV_SCREEN",
             ],
         ] as [String: Any],
     ]

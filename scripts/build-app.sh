@@ -52,7 +52,7 @@ if [[ "$identity" != "-" ]]; then
     options+=(--timestamp)
 fi
 codesign "${options[@]}" "$app/Contents/Helpers/tvbar"
-codesign "${options[@]}" "$app"
+codesign "${options[@]}" --entitlements Resources/tvBar.entitlements "$app"
 codesign --verify --strict --deep "$app"
 echo "Built $app ($(lipo -archs "$app/Contents/MacOS/tvBar"))"
 

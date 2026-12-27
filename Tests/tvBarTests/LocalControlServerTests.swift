@@ -106,4 +106,47 @@ struct LocalControlServerTests {
         #expect(validResp.statusCode == 200)
         #expect(received == [.setVolume(25)])
     }
+
+    private func makeServer(port: Int) -> (LocalControlServer, UserDefaults, String) {
+        let (defaults, suiteName) = makeDefaults()
+        defaults.set(true, forKey: LocalControlServer.enabledKey)
+        defaults.set(port, forKey: LocalControlServer.portKey)
+        return (LocalControlServer(defaults: defaults), defaults, suiteName)
+    }
+
+    private func waitUntilListening(_ server: LocalControlServer) async throws {
+        for _ in 0..<100 where !server.isListening {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @Test func restartingKeepsTheSamePort() async throws {
+        let port = Int.random(in: 20_000...29_000)
+        let (server, defaults, suiteName) = makeServer(port: port)
+        defer { server.stop(); defaults.removePersistentDomain(forName: suiteName) }
+
+        server.start()
+        try await waitUntilListening(server)
+        #expect(server.activePort == UInt16(port))
+        #expect(server.lastError == nil)
+
+        server.isEnabled = false
+        server.isEnabled = true
+        try await waitUntilListening(server)
+        #expect(server.activePort == UInt16(port))
+    }
+
+    @Test func usesTheNextPortWhenTheFirstIsTaken() async throws {
+        let port = Int.random(in: 30_000...39_000)
+        let (first, firstDefaults, firstSuite) = makeServer(port: port)
+        defer { first.stop(); firstDefaults.removePersistentDomain(forName: firstSuite) }
+        try await waitUntilListening(first)
+
+        let (second, secondDefaults, secondSuite) = makeServer(port: port)
+        defer { second.stop(); secondDefaults.removePersistentDomain(forName: secondSuite) }
+        try await waitUntilListening(second)
+        #expect(second.activePort == UInt16(port + 1))
+        #expect(second.port == UInt16(port))
+        #expect(second.lastError == nil)
+    }
 }
