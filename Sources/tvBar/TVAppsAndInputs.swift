@@ -1,0 +1,104 @@
+import Foundation
+
+struct TVApp: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+}
+
+struct TVInput: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let appId: String
+    let connected: Bool
+}
+
+extension WebOSClient {
+    func fetchLaunchPoints() {
+        request(uri: "ssap://com.webos.applicationManager/listLaunchPoints") { [weak self] msg in
+            guard let self,
+                  let payload = msg["payload"] as? [String: Any],
+                  let rawPoints = payload["launchPoints"] as? [[String: Any]] else {
+                return
+            }
+
+            var seen = Set<String>()
+            var parsed: [TVApp] = []
+            for item in rawPoints {
+                guard let id = item["id"] as? String, !id.isEmpty else { continue }
+                if let visible = item["visible"] as? Bool, !visible { continue }
+                guard seen.insert(id).inserted else { continue }
+                let rawTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = (rawTitle?.isEmpty == false) ? rawTitle! : id
+                parsed.append(TVApp(id: id, title: title))
+            }
+
+            parsed.sort { lhs, rhs in
+                let lp = Self.popularAppPriority(lhs)
+                let rp = Self.popularAppPriority(rhs)
+                if lp != rp { return lp < rp }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+            }
+
+            self.apps = parsed
+        }
+    }
+
+    func fetchInputs() {
+        request(uri: "ssap://tv/getExternalInputList") { [weak self] msg in
+            guard let self,
+                  let payload = msg["payload"] as? [String: Any],
+                  let rawDevices = payload["devices"] as? [[String: Any]] else {
+                return
+            }
+
+            var parsed: [TVInput] = []
+            for device in rawDevices {
+                guard let id = device["id"] as? String, !id.isEmpty else { continue }
+                let rawLabel = (device["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = (rawLabel?.isEmpty == false) ? rawLabel! : id
+                let appId = device["appId"] as? String ?? ""
+                let connected = device["connected"] as? Bool ?? false
+                parsed.append(TVInput(id: id, label: label, appId: appId, connected: connected))
+            }
+
+            parsed.sort { lhs, rhs in
+                lhs.id.localizedStandardCompare(rhs.id) == .orderedAscending
+            }
+
+            self.inputs = parsed
+        }
+    }
+
+    func subscribeForegroundApp() {
+        subscribe(uri: "ssap://com.webos.applicationManager/getForegroundAppInfo") { [weak self] msg in
+            guard let self, let payload = msg["payload"] as? [String: Any] else { return }
+            if let appId = payload["appId"] as? String {
+                self.foregroundAppId = appId.isEmpty ? nil : appId
+            }
+        }
+    }
+
+    func launchApp(_ appId: String) {
+        guard !appId.isEmpty else { return }
+        request(uri: "ssap://system.launcher/launch", payload: ["id": appId])
+    }
+
+    func switchInput(_ inputId: String) {
+        guard !inputId.isEmpty else { return }
+        request(uri: "ssap://tv/switchInput", payload: ["inputId": inputId])
+    }
+
+    private static func popularAppPriority(_ app: TVApp) -> Int {
+        let title = app.title.lowercased()
+        let id = app.id.lowercased()
+        if title.contains("youtube") || id.contains("youtube") { return 0 }
+        if title.contains("netflix") || id == "netflix" { return 1 }
+        if title.contains("disney") || id.contains("disney") { return 2 }
+        if title.contains("prime video") || id == "amazon" || id.contains("amazon.avod") { return 3 }
+        if title.contains("shahid") || id.contains("shahid") { return 4 }
+        if title == "tod" || title.hasPrefix("tod ") || id == "tod" || id.hasSuffix(".tod") || id.contains(".tod.") { return 5 }
+        if title.contains("apple tv") || id.contains("com.apple.appletv") { return 6 }
+        if title.contains("plex") || id.contains("plex") { return 7 }
+        return Int.max
+    }
+}

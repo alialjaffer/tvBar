@@ -75,6 +75,10 @@ final class WebOSClient {
     var pointerReady = false
     var keyboardFocused = false
     var isMuted = false
+    var volume: Int?
+    var apps: [TVApp] = []
+    var inputs: [TVInput] = []
+    var foregroundAppId: String?
     var errorMessage: String?
 
     private var ssapSession: URLSession?
@@ -162,6 +166,7 @@ final class WebOSClient {
 
         callbacks.removeAll()
         keyboardFocused = false
+        foregroundAppId = nil
     }
 
     private func tearDownPointerSocket() {
@@ -268,6 +273,7 @@ final class WebOSClient {
         keepaliveTask?.cancel()
         keepaliveTask = nil
         keyboardFocused = false
+        foregroundAppId = nil
         if !intentionalDisconnect {
             status = .connecting
             errorMessage = nil
@@ -391,6 +397,9 @@ final class WebOSClient {
             setupPointerSocket(generation: gen)
             subscribeKeyboard()
             subscribeAudio()
+            fetchLaunchPoints()
+            fetchInputs()
+            subscribeForegroundApp()
             startKeepalive(generation: gen)
             return
         }
@@ -436,7 +445,7 @@ final class WebOSClient {
         ])
     }
 
-    private func request(uri: String, payload: [String: Any] = [:], completion: (([String: Any]) -> Void)? = nil) {
+    func request(uri: String, payload: [String: Any] = [:], completion: (([String: Any]) -> Void)? = nil) {
         reqCounter += 1
         let id = "req_\(reqCounter)"
         if let completion {
@@ -450,7 +459,7 @@ final class WebOSClient {
         ])
     }
 
-    private func subscribe(uri: String, onEvent: @escaping ([String: Any]) -> Void) {
+    func subscribe(uri: String, onEvent: @escaping ([String: Any]) -> Void) {
         reqCounter += 1
         let id = "sub_\(reqCounter)"
         callbacks[id] = (true, onEvent)
@@ -525,11 +534,20 @@ final class WebOSClient {
     private func subscribeAudio() {
         subscribe(uri: "ssap://audio/getVolume") { [weak self] msg in
             guard let self, let payload = msg["payload"] as? [String: Any] else { return }
-            if let volStatus = payload["volumeStatus"] as? [String: Any],
-               let muted = volStatus["muteStatus"] as? Bool {
-                self.isMuted = muted
-            } else if let muted = payload["muted"] as? Bool {
-                self.isMuted = muted
+            if let volStatus = payload["volumeStatus"] as? [String: Any] {
+                if let muted = volStatus["muteStatus"] as? Bool {
+                    self.isMuted = muted
+                }
+                if let volume = volStatus["volume"] as? Int {
+                    self.volume = volume
+                }
+            } else {
+                if let muted = payload["muted"] as? Bool {
+                    self.isMuted = muted
+                }
+                if let volume = payload["volume"] as? Int {
+                    self.volume = volume
+                }
             }
         }
     }

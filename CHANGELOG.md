@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.0
+
+- Added Saved TVs management and automatic SSDP local network discovery to find and switch between LG webOS TVs by name
+- Added Wake-on-LAN ("Wake TV") support with automatic ARP MAC address lookup and persistence when connected
+- Added collapsible Apps & Inputs launcher with tactile pills for HDMI inputs and installed TV apps, highlighting the active app
+
 ## v0.1.0
 
 - Native macOS menu bar app for controlling LG webOS TVs with your Mac's mouse and keyboard

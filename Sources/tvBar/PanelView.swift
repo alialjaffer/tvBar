@@ -13,7 +13,9 @@ final class PanelState {
     }
     var forceTyping = false
     var showConnectionRow = false
+    var showAppsAndInputs = false
     var hoveredID: String?
+    var wolMessage: String?
 
     init() {
         let saved = UserDefaults.standard.double(forKey: "tvbar.sensitivity")
@@ -81,6 +83,8 @@ struct PanelView: View {
     @Bindable var client: WebOSClient
     @Bindable var ui: PanelState
     let updates: UpdateModel
+    @Bindable var savedTVs: SavedTVStore
+    @Bindable var discovery: TVDiscovery
 
     private let palette = TVBarPalette.signature
 
@@ -97,12 +101,34 @@ struct PanelView: View {
         }
     }
 
+    private var currentSavedTV: SavedTV? {
+        savedTVs.savedTVs.first(where: { $0.ip == client.ip })
+    }
+
+    private var currentHeaderTitle: String {
+        if client.status == .connected && client.pointerReady {
+            return currentSavedTV?.name ?? client.ip
+        }
+        return client.status.label
+    }
+
+    private var activeForegroundLabel: String? {
+        guard let fg = client.foregroundAppId else { return nil }
+        if let app = client.apps.first(where: { $0.id == fg }) {
+            return app.title
+        }
+        if let input = client.inputs.first(where: { $0.appId == fg }) {
+            return input.label
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(spacing: 11) {
             headerBar
 
             if ui.showConnectionRow || client.status == .error || client.status == .disconnected {
-                connectionRow
+                connectionPanel
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
@@ -116,10 +142,19 @@ struct PanelView: View {
             trackpadCard
             textInputBar
             remoteControlsCard
+            appsAndInputsCard
 
             if updates.isAvailable && updates.activity != .installing {
                 updateBanner
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
+            if let msg = ui.wolMessage {
+                Text(msg)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(msg.hasPrefix("Failed") ? palette.critical : palette.good)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.opacity)
             }
 
             if let msg = updates.message {
@@ -140,6 +175,8 @@ struct PanelView: View {
         .background(palette.background)
         .preferredColorScheme(.light)
         .animation(.smooth(duration: 0.18), value: ui.showConnectionRow)
+        .animation(.smooth(duration: 0.18), value: ui.showAppsAndInputs)
+        .animation(.smooth(duration: 0.18), value: ui.wolMessage)
         .animation(.smooth(duration: 0.18), value: updates.isAvailable)
         .animation(.smooth(duration: 0.18), value: updates.message)
         .onAppear {
@@ -147,6 +184,15 @@ struct PanelView: View {
                 ui.ipDraft = client.ip
             }
             client.ensureConnected()
+            if client.status == .connected {
+                recordConnectionAndLookupMAC(ip: client.ip)
+            }
+        }
+        .onChange(of: client.status) { _, newStatus in
+            if newStatus == .connected {
+                ui.wolMessage = nil
+                recordConnectionAndLookupMAC(ip: client.ip)
+            }
         }
     }
 
@@ -165,10 +211,13 @@ struct PanelView: View {
                     Circle()
                         .fill(statusColor)
                         .frame(width: 7, height: 7)
-                    Text(client.status == .connected && client.pointerReady ? client.ip : client.status.label)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    Text(currentHeaderTitle)
+                        .font(.system(size: 11, weight: .medium, design: currentSavedTV == nil ? .monospaced : .default))
                         .foregroundStyle(palette.secondaryText)
                         .lineLimit(1)
+                    Image(systemName: ui.showConnectionRow ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(palette.mutedText)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -176,7 +225,7 @@ struct PanelView: View {
                 .overlay(Capsule().strokeBorder(palette.border, lineWidth: 0.75))
             }
             .buttonStyle(.plain)
-            .help("Edit TV IP address")
+            .help("Saved TVs and scan")
 
             Spacer()
 
@@ -193,33 +242,182 @@ struct PanelView: View {
         }
     }
 
-    private var connectionRow: some View {
-        HStack(spacing: 6) {
-            TextField("TV IP address", text: $ui.ipDraft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(palette.text)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.card))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
-                .onSubmit {
-                    client.connect(to: ui.ipDraft)
-                    ui.showConnectionRow = false
+    // MARK: - Saved TVs, SSDP Scan & Manual IP Panel
+
+    private var connectionPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !savedTVs.savedTVs.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(savedTVs.savedTVs) { tv in
+                        savedTVRow(tv)
+                    }
                 }
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    discovery.scan()
+                } label: {
+                    HStack(spacing: 5) {
+                        if discovery.isScanning {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        Text(discovery.isScanning ? "Scanning…" : "Scan for TVs")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                }
+                .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "scan", cornerRadius: 8))
+                .onHover { setHover("scan", $0) }
+                .disabled(discovery.isScanning)
+                .help("Scan local network for LG webOS TVs")
+            }
+
+            let unsavedDiscovered = discovery.discovered.filter { found in
+                !savedTVs.savedTVs.contains(where: { $0.ip == found.ip })
+            }
+            if !unsavedDiscovered.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Discovered")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.mutedText)
+                        .padding(.horizontal, 2)
+
+                    ForEach(unsavedDiscovered) { tv in
+                        discoveredTVRow(tv)
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("Manual TV IP address", text: $ui.ipDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(palette.text)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.background))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
+                    .onSubmit { connectManualIP() }
+
+                Button(action: connectManualIP) {
+                    Text("Connect")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                }
+                .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "connect", isAccent: true, cornerRadius: 8))
+                .onHover { setHover("connect", $0) }
+            }
+        }
+        .padding(9)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.card))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
+    }
+
+    private func savedTVRow(_ tv: SavedTV) -> some View {
+        let isActive = tv.ip == client.ip
+        let hoverKey = "saved-\(tv.id)"
+
+        return HStack(spacing: 6) {
+            Button {
+                connectSavedTV(ip: tv.ip, name: tv.name)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: isActive && client.status == .connected ? "checkmark.circle.fill" : "tv")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isActive ? palette.accent : palette.secondaryText)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(tv.name)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.text)
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(tv.ip)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(palette.mutedText)
+                            if tv.macAddress != nil {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 8.5))
+                                    .foregroundStyle(palette.good)
+                                    .help("Wake-on-LAN ready")
+                            }
+                        }
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ui.hoveredID == hoverKey ? palette.controlHover : (isActive ? palette.accent.opacity(0.10) : Color.clear))
+                )
+            }
+            .buttonStyle(.plain)
+            .onHover { setHover(hoverKey, $0) }
 
             Button {
-                client.connect(to: ui.ipDraft)
-                ui.showConnectionRow = false
+                savedTVs.remove(id: tv.id)
             } label: {
-                Text("Connect")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.mutedText)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(ui.hoveredID == "rm-\(tv.id)" ? palette.critical.opacity(0.12) : Color.clear)
+                    )
             }
-            .buttonStyle(TactileKeyButtonStyle(palette: palette, isHovered: ui.hoveredID == "connect", isAccent: true, cornerRadius: 8))
-            .onHover { setHover("connect", $0) }
+            .buttonStyle(.plain)
+            .onHover { setHover("rm-\(tv.id)", $0) }
+            .help("Remove saved TV")
         }
+    }
+
+    private func discoveredTVRow(_ tv: DiscoveredTV) -> some View {
+        let hoverKey = "disc-\(tv.id)"
+        return Button {
+            connectSavedTV(ip: tv.ip, name: tv.name)
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "plus.circle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.good)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tv.name)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.text)
+                        .lineLimit(1)
+                    Text(tv.ip)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(palette.mutedText)
+                }
+                Spacer()
+                Text("Add")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(ui.hoveredID == hoverKey ? palette.controlHover : palette.background.opacity(0.6))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(palette.border.opacity(0.6), lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { setHover(hoverKey, $0) }
     }
 
     // MARK: - Mouse & Keyboard Capture Pad
@@ -415,6 +613,131 @@ struct PanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
     }
 
+    // MARK: - Apps & Inputs
+
+    private var appsAndInputsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                ui.showAppsAndInputs.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Text("Apps & Inputs")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.text)
+
+                    if let active = activeForegroundLabel {
+                        Text(active)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.accent.opacity(0.12)))
+                    }
+
+                    Spacer()
+
+                    Image(systemName: ui.showAppsAndInputs ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.mutedText)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if ui.showAppsAndInputs {
+                if client.inputs.isEmpty && client.apps.isEmpty {
+                    Text(client.status == .connected ? "Loading TV apps and HDMI inputs…" : "Connect to your TV to launch apps or switch HDMI inputs.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.mutedText)
+                        .padding(.vertical, 2)
+                } else {
+                    if !client.inputs.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Inputs", systemImage: "cable.connector")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.mutedText)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(client.inputs) { input in
+                                        let isActive = client.foregroundAppId == input.appId
+                                        let hoverKey = "input-\(input.id)"
+                                        Button {
+                                            client.switchInput(input.id)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                if input.connected {
+                                                    Circle()
+                                                        .fill(isActive ? palette.accentText : palette.good)
+                                                        .frame(width: 5.5, height: 5.5)
+                                                }
+                                                Text(input.label)
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                        }
+                                        .buttonStyle(TactileKeyButtonStyle(
+                                            palette: palette,
+                                            isHovered: ui.hoveredID == hoverKey,
+                                            isAccent: isActive,
+                                            cornerRadius: 8
+                                        ))
+                                        .onHover { setHover(hoverKey, $0) }
+                                        .help("Switch to \(input.label)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !client.apps.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Apps", systemImage: "square.grid.3x3")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(palette.mutedText)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(client.apps) { app in
+                                        let isActive = client.foregroundAppId == app.id
+                                        let hoverKey = "app-\(app.id)"
+                                        Button {
+                                            client.launchApp(app.id)
+                                        } label: {
+                                            Text(app.title)
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .lineLimit(1)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 5)
+                                        }
+                                        .buttonStyle(TactileKeyButtonStyle(
+                                            palette: palette,
+                                            isHovered: ui.hoveredID == hoverKey,
+                                            isAccent: isActive,
+                                            cornerRadius: 8
+                                        ))
+                                        .onHover { setHover(hoverKey, $0) }
+                                        .help("Launch \(app.title)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
+    }
+
     // MARK: - Updates Banner & Footer
 
     private var updateBanner: some View {
@@ -453,14 +776,26 @@ struct PanelView: View {
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            Button {
-                client.powerOff()
-            } label: {
-                Label("Power Off", systemImage: "power")
-                    .font(.system(size: 11.5, weight: .medium))
+            if let mac = currentSavedTV?.macAddress, client.status != .connected {
+                Button {
+                    wakeTV(mac: mac)
+                } label: {
+                    Label("Wake TV", systemImage: "bolt.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .buttonStyle(SubtleFooterButtonStyle(color: palette.good, hoverFill: palette.good.opacity(0.12), isHovered: ui.hoveredID == "wake"))
+                .onHover { setHover("wake", $0) }
+                .help("Send Wake-on-LAN packet to TV")
+            } else {
+                Button {
+                    client.powerOff()
+                } label: {
+                    Label("Power Off", systemImage: "power")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(SubtleFooterButtonStyle(color: palette.critical, hoverFill: palette.critical.opacity(0.1), isHovered: ui.hoveredID == "power"))
+                .onHover { setHover("power", $0) }
             }
-            .buttonStyle(SubtleFooterButtonStyle(color: palette.critical, hoverFill: palette.critical.opacity(0.1), isHovered: ui.hoveredID == "power"))
-            .onHover { setHover("power", $0) }
 
             Spacer()
 
@@ -502,6 +837,46 @@ struct PanelView: View {
             .buttonStyle(SubtleFooterButtonStyle(color: palette.mutedText, hoverFill: palette.control, isHovered: ui.hoveredID == "quit"))
             .onHover { setHover("quit", $0) }
             .font(.system(size: 11.5, weight: .medium))
+        }
+    }
+
+    // MARK: - Actions
+
+    private func connectManualIP() {
+        let trimmed = ui.ipDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !savedTVs.savedTVs.contains(where: { $0.ip == trimmed }) {
+            savedTVs.upsert(name: "LG TV (\(trimmed))", ip: trimmed)
+        }
+        client.connect(to: trimmed)
+        ui.showConnectionRow = false
+    }
+
+    private func connectSavedTV(ip: String, name: String) {
+        ui.ipDraft = ip
+        savedTVs.upsert(name: name, ip: ip)
+        client.connect(to: ip)
+        ui.showConnectionRow = false
+    }
+
+    private func recordConnectionAndLookupMAC(ip: String) {
+        guard !ip.isEmpty else { return }
+        savedTVs.markConnected(ip: ip)
+        Task {
+            if let mac = await WakeOnLAN.lookupMAC(forIP: ip) {
+                savedTVs.updateMAC(mac, forIP: ip)
+            }
+        }
+    }
+
+    private func wakeTV(mac: String) {
+        let sent = WakeOnLAN.send(macAddress: mac)
+        ui.wolMessage = sent ? "Wake packet sent — connecting…" : "Failed to send Wake-on-LAN packet."
+        if sent {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                client.connect()
+            }
         }
     }
 
