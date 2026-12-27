@@ -29,7 +29,7 @@ ln -sfn "$(brew --prefix)/opt/tvbar/tvBar.app" /Applications/tvBar.app
 open /Applications/tvBar.app
 ```
 
-Homebrew builds tvBar from source, so it takes a minute or two. To update, run `brew upgrade tvbar`, then quit and reopen tvBar.
+Homebrew builds tvBar from source, so it takes a minute or two. To update, run `brew update && brew upgrade tvbar`, then quit and reopen tvBar.
 
 Or use the install script:
 

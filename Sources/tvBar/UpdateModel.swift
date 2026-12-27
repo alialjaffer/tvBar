@@ -25,13 +25,18 @@ final class UpdateModel {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
     }
 
+    static let homebrewCommand = "brew update && brew upgrade tvbar"
+
+    let isHomebrew: Bool
+
     private let repoSlug: String
     private let sourceFolder: String?
     private let builtCommit: String?
     private var autoCheckTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
 
-    init(info: [String: Any] = Bundle.main.infoDictionary ?? [:]) {
+    init(info: [String: Any] = Bundle.main.infoDictionary ?? [:], bundleURL: URL = Bundle.main.bundleURL) {
+        self.isHomebrew = bundleURL.resolvingSymlinksInPath().path.contains("/Cellar/tvbar/")
         self.repoSlug = (info["TVBarRepo"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "alialjaffer/tvBar"
         let folder = info["TVBarSourceFolder"] as? String
         let commit = info["TVBarSourceCommit"] as? String
@@ -57,17 +62,24 @@ final class UpdateModel {
         message = nil
         defer { activity = .idle }
 
+        if isHomebrew {
+            await checkHomebrew(quiet: quiet)
+            return
+        }
+
         // 1. Check local git source checkout (subBar pattern) if available
         if let folder = sourceFolder, let commit = builtCommit,
-           FileManager.default.fileExists(atPath: folder + "/.git") {
-            if let gitResult = await checkGitCheckout(folder: folder, builtCommit: commit) {
-                if !gitResult.changes.isEmpty {
-                    changes = gitResult.changes
-                    availableVersion = gitResult.latestTag ?? "new"
-                    changelogURL = URL(string: "https://github.com/\(repoSlug)/compare/\(commit.prefix(7))...main")
-                    return
-                }
+           FileManager.default.fileExists(atPath: folder + "/.git"),
+           let result = await checkGitCheckout(folder: folder, builtCommit: commit) {
+            switch result {
+            case .available(let tag, let lines):
+                availableVersion = tag
+                changes = lines
+                changelogURL = releaseURL(tag: tag)
+            case .current:
+                markCurrent(quiet: quiet)
             }
+            return
         }
 
         // 2. Check GitHub Releases API
@@ -78,12 +90,8 @@ final class UpdateModel {
                 changes = release.notes
                 changelogURL = release.url
             } else {
-                availableVersion = nil
-                changes = []
                 changelogURL = release.url
-                if !quiet {
-                    showTransientMessage("You have the latest version (\(currentVersion)).")
-                }
+                markCurrent(quiet: quiet)
             }
         } catch {
             if !quiet {
@@ -92,18 +100,38 @@ final class UpdateModel {
         }
     }
 
+    private func markCurrent(quiet: Bool) {
+        availableVersion = nil
+        changes = []
+        if !quiet {
+            showTransientMessage("You have the latest version (\(currentVersion)).")
+        }
+    }
+
+    private func releaseURL(tag: String) -> URL? {
+        URL(string: "https://github.com/\(repoSlug)/releases/tag/\(tag)")
+    }
+
     func update() async {
         guard activity == .idle, isAvailable else { return }
+
+        if isHomebrew {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(Self.homebrewCommand, forType: .string)
+            showTransientMessage("Copied. Paste it in Terminal.")
+            return
+        }
 
         // If built from a local git checkout with upstream, pull + rebuild + restart (like subBar)
         if let folder = sourceFolder,
            FileManager.default.fileExists(atPath: folder + "/.git"),
-           await hasGitUpstream(folder: folder) {
+           await hasGitUpstream(folder: folder),
+           let tag = await latestReleaseTag(folder: folder) {
             activity = .installing
             message = nil
             defer { activity = .idle }
 
-            let merged = await runProcess("/usr/bin/git", ["-C", folder, "merge", "--ff-only", "--quiet", "@{upstream}"])
+            let merged = await runProcess("/usr/bin/git", ["-C", folder, "merge", "--ff-only", "--quiet", tag])
             guard merged.status == 0 else {
                 showTransientMessage("Local changes in \(folder) blocked update.")
                 return
@@ -139,6 +167,37 @@ final class UpdateModel {
             guard !Task.isCancelled else { return }
             self?.message = nil
         }
+    }
+
+    // MARK: - Homebrew
+
+    // The tap can be behind the latest release, so only offer what brew can install
+    private func checkHomebrew(quiet: Bool) async {
+        guard let version = await fetchTapVersion() else {
+            if !quiet {
+                showTransientMessage("Could not check for updates.")
+            }
+            return
+        }
+        guard Self.isNewer(version, than: currentVersion) else {
+            markCurrent(quiet: quiet)
+            return
+        }
+        let release = try? await fetchLatestRelease()
+        availableVersion = version
+        changes = release?.version == version ? release?.notes ?? [] : []
+        changelogURL = releaseURL(tag: "v\(version)")
+    }
+
+    private func fetchTapVersion() async -> String? {
+        let endpoint = URL(string: "https://raw.githubusercontent.com/alialjaffer/homebrew-tap/main/Formula/tvbar.rb")!
+        var req = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.timeoutInterval = 8
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let match = String(decoding: data, as: UTF8.self).firstMatch(of: /refs\/tags\/v([0-9.]+)\.tar\.gz/)
+        else { return nil }
+        return String(match.1)
     }
 
     // MARK: - GitHub Releases API
@@ -200,16 +259,32 @@ final class UpdateModel {
         return res.status == 0
     }
 
-    private func checkGitCheckout(folder: String, builtCommit: String) async -> (changes: [String], latestTag: String?)? {
+    private enum CheckoutStatus {
+        case current
+        case available(tag: String, changes: [String])
+    }
+
+    private func checkGitCheckout(folder: String, builtCommit: String) async -> CheckoutStatus? {
         guard await hasGitUpstream(folder: folder) else { return nil }
-        let fetch = await runProcess("/usr/bin/git", ["-C", folder, "fetch", "--quiet", "--tags"])
-        guard fetch.status == 0 else { return nil }
-        let log = await runProcess("/usr/bin/git", ["-C", folder, "log", "--format=%s", "\(builtCommit)..@{upstream}"])
-        guard log.status == 0 else { return nil }
-        let lines = log.output.split(whereSeparator: \.isNewline).map(String.init)
-        let tag = await runProcess("/usr/bin/git", ["-C", folder, "describe", "--tags", "--abbrev=0", "@{upstream}"])
-        let latestTag = tag.status == 0 ? tag.output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        return (lines, latestTag)
+        let fetch = await runProcess("/usr/bin/git", ["-C", folder, "fetch", "--quiet", "--tags", "--force"])
+        guard fetch.status == 0, let tag = await latestReleaseTag(folder: folder) else { return nil }
+        let contained = await runProcess("/usr/bin/git", ["-C", folder, "merge-base", "--is-ancestor", tag, builtCommit])
+        switch contained.status {
+        case 0:
+            return .current
+        case 1:
+            let log = await runProcess("/usr/bin/git", ["-C", folder, "log", "--no-merges", "--format=%s", "\(builtCommit)..\(tag)"])
+            guard log.status == 0 else { return nil }
+            return .available(tag: tag, changes: log.output.split(whereSeparator: \.isNewline).map(String.init))
+        default:
+            return nil
+        }
+    }
+
+    private func latestReleaseTag(folder: String) async -> String? {
+        let tag = await runProcess("/usr/bin/git", ["-C", folder, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "@{upstream}"])
+        guard tag.status == 0 else { return nil }
+        return tag.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func runProcess(_ path: String, _ args: [String]) async -> (status: Int32, output: String) {

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.2
+
+- Homebrew copies of tvBar now show the `brew` command to update, and only when the tap has the new version
+- Copies built from a cloned folder now offer released versions only, not every commit
+- `install.sh` installs the latest release
+
 ## v0.4.1
 
 - Fix pairing failure (`403 blacklisted certificate`) on newer LG webOS 22+/25/26 firmware by switching to an unsigned registration manifest

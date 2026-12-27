@@ -851,6 +851,16 @@ struct PanelView: View {
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(2)
             }
+
+            if updates.isHomebrew {
+                Text(UpdateModel.homebrewCommand)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(palette.text)
+                    .textSelection(.enabled)
+                Text("Run this in Terminal, then quit and reopen tvBar.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.secondaryText)
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -894,7 +904,7 @@ struct PanelView: View {
                 Button {
                     Task { await updates.update() }
                 } label: {
-                    Text("Update")
+                    Text(updates.isHomebrew ? "Copy command" : "Update")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(palette.accentText)
                         .padding(.horizontal, 9)
@@ -902,7 +912,7 @@ struct PanelView: View {
                         .background(Capsule().fill(palette.good))
                 }
                 .buttonStyle(.plain)
-                .help("Install update and restart tvBar")
+                .help(updates.isHomebrew ? "Copy \(UpdateModel.homebrewCommand)" : "Install update and restart tvBar")
             } else {
                 Button {
                     Task { await updates.check() }

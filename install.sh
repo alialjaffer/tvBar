@@ -9,6 +9,14 @@ fail() {
     exit 1
 }
 
+use_latest_release() {
+    local tag
+    git -C "$dir" fetch --quiet --tags --force < /dev/null || return 1
+    tag="$(git -C "$dir" describe --tags --abbrev=0 --match 'v[0-9]*' '@{upstream}' 2> /dev/null)" || return 1
+    git -C "$dir" "$@" "$tag" < /dev/null || return 1
+    printf 'Using tvBar %s.\n' "$tag"
+}
+
 main() {
     export GIT_TERMINAL_PROMPT=0
 
@@ -37,10 +45,11 @@ main() {
             fail "$dir has uncommitted changes. Commit or stash them, or set TVBAR_DIR to another folder."
         fi
         printf 'Updating %s...\n' "$dir"
-        git -C "$dir" pull --ff-only < /dev/null || fail "Could not fast-forward $dir."
+        use_latest_release merge --quiet --ff-only || fail "Could not fast-forward $dir."
     else
         printf 'Cloning tvBar into %s...\n' "$dir"
         git clone "$repo" "$dir" < /dev/null
+        use_latest_release reset --quiet --hard || fail "Could not find a released version in $dir."
     fi
 
     printf 'Building and installing tvBar...\n'
