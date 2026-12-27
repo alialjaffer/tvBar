@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-tvBar is a native macOS menu bar app with **Keyboard + Mouse tracking** for LG webOS TVs—part of the `*Bar` family alongside [subBar](https://github.com/alialjaffer/subBar). It needs macOS 14 or later.
+tvBar is a native macOS menu bar app with **Keyboard + Mouse tracking** for LG webOS TVs—part of the `*Bar` family alongside [subBar](https://github.com/alialjaffer/subBar). It needs macOS 26 or later.
 
 ![tvBar macOS menu bar popover with Keyboard and Mouse tracking](docs/screenshots/overview.webp)
 
@@ -53,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/alialjaffer/tvBar/main/install.sh -
 bash install.sh
 ```
 
-There is no signed download, so tvBar builds from source on macOS 14+ (`xcode-select --install`, clone the repo, and run `make icon && make install` to install `/Applications/tvBar.app`).
+There is no signed download, so tvBar builds from source on macOS 26+ (`xcode-select --install`, clone the repo, and run `make icon && make install` to install `/Applications/tvBar.app`).
 
 **Keep the cloned folder** so tvBar can update itself. Click **Check for updates** in the footer—when a new version is available it switches to **Update** with a link to the changelog.
 

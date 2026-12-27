@@ -21,14 +21,14 @@ main() {
     export GIT_TERMINAL_PROMPT=0
 
     if [[ "$(uname -s)" != "Darwin" ]]; then
-        fail "tvBar requires macOS 14 or later."
+        fail "tvBar requires macOS 26 or later."
     fi
 
     local version major
     version="$(sw_vers -productVersion)"
     major="${version%%.*}"
-    if [[ ! "$major" =~ ^[0-9]+$ ]] || (( major < 14 )); then
-        fail "tvBar requires macOS 14 or later (found ${version:-unknown})."
+    if [[ ! "$major" =~ ^[0-9]+$ ]] || (( major < 26 )); then
+        fail "tvBar requires macOS 26 or later (found ${version:-unknown})."
     fi
 
     if ! xcode-select -p > /dev/null 2>&1; then
