@@ -7,6 +7,18 @@ if (( $(sw_vers -productVersion | cut -d. -f1) < 26 )); then
     echo "tvBar requires macOS 26 or later." >&2
     exit 1
 fi
+make_archive="${BUILD_ARCHIVE:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --archive)
+            make_archive=1
+            ;;
+        *)
+            echo "Usage: $0 [--archive]" >&2
+            exit 2
+            ;;
+    esac
+done
 
 read -ra archs <<< "${ARCHS:-$(uname -m)}"
 identity="${SIGN_IDENTITY:--}"
@@ -43,3 +55,24 @@ codesign "${options[@]}" "$app/Contents/Helpers/tvbar"
 codesign "${options[@]}" "$app"
 codesign --verify --strict --deep "$app"
 echo "Built $app ($(lipo -archs "$app/Contents/MacOS/tvBar"))"
+
+if [[ "$make_archive" -eq 1 ]]; then
+    version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist" 2>/dev/null || echo "dev")"
+    arch_label="$(lipo -archs "$app/Contents/MacOS/tvBar" | tr ' ' '-')"
+    archive_name="tvBar-${version}-${arch_label}.zip"
+    archive_path="build/$archive_name"
+    checksums_path="build/SHA256SUMS"
+
+    rm -f "$archive_path"
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$archive_path"
+
+    tmp_sums="$(mktemp "build/.SHA256SUMS.XXXXXX")"
+    trap 'rm -f "$tmp_sums"' EXIT
+    (cd build && shasum -a 256 "$archive_name") > "$tmp_sums"
+    chmod 644 "$tmp_sums"
+    mv "$tmp_sums" "$checksums_path"
+    trap - EXIT
+
+    echo "Archived $archive_path"
+    echo "Wrote $checksums_path"
+fi

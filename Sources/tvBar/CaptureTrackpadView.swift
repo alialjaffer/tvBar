@@ -43,6 +43,7 @@ final class CaptureNSView: NSView {
     private var isMouseDown = false
     private var accumX: Double = 0
     private var accumY: Double = 0
+    private var accumScrollX: Double = 0
     private var accumScrollY: Double = 0
 
     private nonisolated(unsafe) var eventMonitor: Any?
@@ -127,6 +128,7 @@ final class CaptureNSView: NSView {
         isMouseDown = false
         accumX = 0
         accumY = 0
+        accumScrollX = 0
         accumScrollY = 0
 
         CGAssociateMouseAndMouseCursorPosition(boolean_t(0))
@@ -160,6 +162,7 @@ final class CaptureNSView: NSView {
         isMouseDown = false
         accumX = 0
         accumY = 0
+        accumScrollX = 0
         accumScrollY = 0
 
         flushTimer?.invalidate()
@@ -211,12 +214,21 @@ final class CaptureNSView: NSView {
             return nil
 
         case .scrollWheel:
+            accumScrollX += Double(event.scrollingDeltaX)
             accumScrollY += Double(event.scrollingDeltaY)
             let threshold = 18.0
+            var dx = 0
+            var dy = 0
+            if abs(accumScrollX) >= threshold {
+                dx = accumScrollX > 0 ? 10 : -10
+                accumScrollX = 0
+            }
             if abs(accumScrollY) >= threshold {
-                let step = accumScrollY > 0 ? 10 : -10
+                dy = accumScrollY > 0 ? 10 : -10
                 accumScrollY = 0
-                client?.scroll(dx: 0, dy: step)
+            }
+            if dx != 0 || dy != 0 {
+                client?.scroll(dx: dx, dy: dy)
             }
             return nil
 

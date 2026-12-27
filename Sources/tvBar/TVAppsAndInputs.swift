@@ -83,7 +83,51 @@ extension WebOSClient {
         subscribe(uri: "ssap://com.webos.applicationManager/getForegroundAppInfo") { [weak self] msg in
             guard let self, let payload = msg["payload"] as? [String: Any] else { return }
             if let appId = payload["appId"] as? String {
-                self.foregroundAppId = appId.isEmpty ? nil : appId
+                let normalized = appId.isEmpty ? nil : appId
+                self.foregroundAppId = normalized
+                if let normalized {
+                    self.runningAppIDs.insert(normalized)
+                }
+            }
+        }
+    }
+
+    func subscribeRunningApps() {
+        subscribe(uri: "ssap://com.webos.applicationManager/running") { [weak self] msg in
+            guard let self, let parsed = Self.parseRunningAppIDs(from: msg) else { return }
+            self.runningAppIDs = parsed
+        }
+    }
+
+    static func parseRunningAppIDs(from msg: [String: Any]) -> Set<String>? {
+        guard let payload = msg["payload"] as? [String: Any],
+              let running = payload["running"] as? [[String: Any]] else {
+            return nil
+        }
+        var ids = Set<String>()
+        for entry in running {
+            if let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !id.isEmpty {
+                ids.insert(id)
+            }
+        }
+        return ids
+    }
+
+    func closeApp(_ appId: String) {
+        let trimmed = appId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        DiagnosticsLog.log("apps", "Closing app \(trimmed)")
+        request(uri: "ssap://system.launcher/close", payload: ["id": trimmed]) { [weak self] msg in
+            guard let self else { return }
+            if Self.isSSAPError(msg) {
+                self.request(uri: "ssap://com.webos.applicationManager/closeByAppId", payload: ["id": trimmed]) { [weak self] fallback in
+                    if !Self.isSSAPError(fallback) {
+                        self?.runningAppIDs.remove(trimmed)
+                    }
+                }
+            } else {
+                self.runningAppIDs.remove(trimmed)
             }
         }
     }

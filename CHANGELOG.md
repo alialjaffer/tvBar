@@ -1,8 +1,20 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
 - tvBar needs macOS 26 or later. Earlier versions still work on macOS 14 and 15
+- Pair once and stay paired: tvBar remembers each TV's certificate and asks before it trusts a different device at a saved address. Pairing keys now live in a private file in `~/Library/Application Support/tvBar` instead of plain preferences, and older keys move over on their own
+- Find TVs faster with Bonjour discovery alongside the existing scan. First launch scans for your TV instead of guessing an address
+- Saved TVs list the TV you are using first, can be renamed, and can be forgotten or re-paired from the same menu
+- Your Mac wakes your TV more reliably: reconnects retry after wake, and an optional setting turns the OLED screen off when your Mac's display sleeps and back on when it wakes
+- Control tvBar from the keyboard with configurable global hotkeys for showing the panel (`⌘⇧T` by default), Screen Off, Mute, the Mac input, and pointer capture. These need no Accessibility permission
+- Settings now has energy saving, plus Launch at Login and a debug log you can open from the panel
+- Apps that are running on the TV show a dot, and you can right-click one to close it
+- Open pages from the clipboard on the TV with a link check first, and send short toast messages to the TV
+- Added the `tvbar://` URL scheme (`open?url=`, `screen/on`, `screen/off`, `input/mac`, `input/<id>`, `volume/<0-100>`, `button/<name>`, `toast?msg=`) for Shortcuts, Raycast, and Alfred
+- Added an optional local control server on `127.0.0.1` (off by default) that accepts JSON commands for scripts and shows its status in Settings
+- Volume slider drags are smoother, horizontal scroll works while the pointer is captured, and app icons are cached on disk
+- Added `make test`, `make check`, and `make release`. `scripts/install-app.sh --check` previews an install and `scripts/build-app.sh --archive` writes a zip with checksums
 
 ## v0.6.1
 

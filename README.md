@@ -17,6 +17,7 @@ tvBar is a native macOS menu bar app with **Keyboard + Mouse tracking** for LG w
 - **Mouse tracking** — click the trackpad surface to lock your Mac's mouse/trackpad to the LG Magic Remote cursor (60Hz coalesced movement, left-click = OK, right-click = Back, smooth scroll wheel, `Esc` to release)
 - **Live keyboard tracking** — automatically detects when a TV text field opens and routes keystrokes via webOS IME, plus `⌘V` direct clipboard paste and a quick-send text bar
 - **Mac-native remote controls** — symmetrical SF Symbols D-pad, real SSAP Volume & live Mute status, Play/Pause/Rewind, and Power Off
+- **Automation:** configurable global hotkeys, the bundled `tvbar` command, `tvbar://` links, and an optional local control server on `127.0.0.1` (off by default)
 - **Local & resilient** — talks directly to your TV over local SSAP WebSockets (`wss://:3001` / `ws://:3000`) with automatic keepalives, wake recovery, and zero cloud dependencies
 
 ## Install
@@ -67,7 +68,7 @@ If you used Homebrew, run `brew uninstall tvbar && rm /Applications/tvBar.app` i
 
 1. Open **tvBar** from the menu bar, click the status pill to enter your LG TV's IP address, and click **Connect**.
 2. Click **Accept** on the pairing prompt shown on your TV screen.
-3. The pairing key is saved locally in `UserDefaults` so future connections happen automatically.
+3. The pairing key is saved in a private file in `~/Library/Application Support/tvBar` so future connections happen automatically.
 
 ## Privacy
 

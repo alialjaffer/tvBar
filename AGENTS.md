@@ -27,7 +27,10 @@ Run `make uninstall`. It stops `tvBar` and deletes `/Applications/tvBar.app`.
 
 | File | Content |
 | --- | --- |
-| `Sources/tvBar/WebOSClient.swift` | Local LG webOS SSAP & pointer WebSocket client, keepalives, and key persistence |
+| `Sources/tvBar/WebOSClient.swift` | Local LG webOS SSAP & pointer WebSocket client and keepalives |
+| `Sources/TVBarStorage/ClientKeyStore.swift` | Pairing key file shared by the app and the `tvbar` CLI |
+| `Sources/tvBarCLI/main.swift` | Bundled `tvbar` CLI |
+| `Sources/tvBar/LocalControlServer.swift` | `tvbar://` commands and the optional loopback JSON server |
 | `Sources/tvBar/CaptureTrackpadView.swift` | Native macOS mouse cursor lock, 60Hz delta coalescing, scroll, and keyboard capture |
 | `Sources/tvBar/PanelView.swift` | Main menu bar popover UI |
 | `Sources/tvBar/Palette.swift` | Cursor Buddy single-theme palette |

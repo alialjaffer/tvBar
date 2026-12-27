@@ -1,25 +1,56 @@
 import Darwin
 import Foundation
+import Network
 import Observation
 
 struct DiscoveredTV: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let ip: String
+    let macAddress: String?
+    let model: String?
     let uuid: String?
 
-    init(id: String, name: String, ip: String, uuid: String? = nil) {
-        self.id = id
+    init(
+        id: String? = nil,
+        name: String,
+        ip: String,
+        macAddress: String? = nil,
+        model: String? = nil,
+        uuid: String? = nil
+    ) {
+        self.id = id ?? ip
         self.name = name
         self.ip = ip
+        self.macAddress = macAddress
+        self.model = model
         self.uuid = uuid
     }
 }
 
-private struct SSDPCandidate: Sendable {
+struct DiscoveryCandidate: Equatable, Sendable {
     let ip: String
+    let name: String?
     let location: URL?
+    let macAddress: String?
+    let model: String?
     let uuid: String?
+
+    init(
+        ip: String,
+        name: String? = nil,
+        location: URL? = nil,
+        macAddress: String? = nil,
+        model: String? = nil,
+        uuid: String? = nil
+    ) {
+        self.uuid = uuid
+        self.ip = ip
+        self.name = name
+        self.location = location
+        self.macAddress = macAddress
+        self.model = model
+    }
 }
 
 @MainActor
@@ -46,35 +77,65 @@ final class TVDiscovery {
         scanTask?.cancel()
         discovered = []
         isScanning = true
+        DiagnosticsLog.log("discovery", "Starting dual SSDP + mDNS scan")
 
         scanTask = Task { [weak self] in
-            let candidates = await Task.detached(priority: .utility) {
+            async let ssdpTask = Task.detached(priority: .utility) {
                 Self.performSSDPSearch(timeoutSeconds: 2.5)
             }.value
+            async let mdnsTask = Self.performMDNSSearch(timeoutSeconds: 2.5)
 
+            let (ssdpCandidates, mdnsCandidates) = await (ssdpTask, mdnsTask)
             guard !Task.isCancelled, let self else { return }
 
-            // Populate immediately with fallback names so the UI responds quickly.
-            self.discovered = candidates.map { candidate in
+            let localIPs = Self.localIPv4Addresses()
+            let merged = Self.mergeCandidates(
+                ssdp: ssdpCandidates,
+                mdns: mdnsCandidates,
+                localIPs: localIPs
+            )
+
+            DiagnosticsLog.log(
+                "discovery",
+                "Scan candidates: ssdp=\(ssdpCandidates.count) mdns=\(mdnsCandidates.count) merged=\(merged.count)"
+            )
+
+            // Populate immediately with best known names so the UI responds quickly.
+            self.discovered = merged.map { candidate in
                 DiscoveredTV(
                     id: candidate.ip,
-                    name: "LG TV (\(candidate.ip))",
+                    name: candidate.name ?? "LG TV (\(candidate.ip))",
                     ip: candidate.ip,
+                    macAddress: candidate.macAddress,
+                    model: candidate.model,
                     uuid: candidate.uuid
                 )
             }
             self.reconcileDHCP(with: self.discovered)
 
-            // Asynchronously enrich each TV with its device XML <friendlyName>.
-            let resolved = await withTaskGroup(of: DiscoveredTV.self) { group in
-                for candidate in candidates {
+            // Enrich SSDP candidates with device XML <friendlyName>, and verify mDNS-only candidates on :3001/:3000.
+            let ssdpIPs = Set(ssdpCandidates.map(\.ip))
+            let resolved = await withTaskGroup(of: DiscoveredTV?.self) { group in
+                for candidate in merged {
+                    let isFromSSDP = ssdpIPs.contains(candidate.ip)
                     group.addTask {
-                        let friendlyName = await Self.fetchFriendlyName(from: candidate.location)
-                        let displayName = friendlyName ?? "LG TV (\(candidate.ip))"
+                        if !isFromSSDP && !Self.isLikelyLGAirPlay(name: candidate.name ?? "", model: candidate.model) {
+                            let reachable = await Self.probeWebOSPort(ip: candidate.ip)
+                            guard reachable else { return nil }
+                        }
+
+                        var displayName = candidate.name
+                        if let location = candidate.location,
+                           let friendlyName = await Self.fetchFriendlyName(from: location) {
+                            displayName = friendlyName
+                        }
+                        let finalName = displayName?.isEmpty == false ? displayName! : "LG TV (\(candidate.ip))"
                         return DiscoveredTV(
                             id: candidate.ip,
-                            name: displayName,
+                            name: finalName,
                             ip: candidate.ip,
+                            macAddress: candidate.macAddress,
+                            model: candidate.model,
                             uuid: candidate.uuid
                         )
                     }
@@ -82,7 +143,9 @@ final class TVDiscovery {
 
                 var items: [DiscoveredTV] = []
                 for await tv in group {
-                    items.append(tv)
+                    if let tv {
+                        items.append(tv)
+                    }
                 }
                 return items
             }
@@ -94,6 +157,7 @@ final class TVDiscovery {
             }
             self.reconcileDHCP(with: self.discovered)
             self.isScanning = false
+            DiagnosticsLog.log("discovery", "Scan complete: \(self.discovered.count) TV(s)")
         }
     }
 
@@ -114,7 +178,276 @@ final class TVDiscovery {
     nonisolated private static let ssdpAddress = "239.255.255.250"
     nonisolated private static let ssdpPort: UInt16 = 1900
 
-    nonisolated private static func performSSDPSearch(timeoutSeconds: TimeInterval) -> [SSDPCandidate] {
+    // MARK: - Merging & Parsing Helpers
+
+    nonisolated static func normalizeMAC(_ raw: String?) -> String? {
+        guard let raw, let bytes = WakeOnLAN.parseMACBytes(raw) else { return nil }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    nonisolated static func parseAirPlayTXTRecord(_ txt: [String: String]) -> (model: String?, macAddress: String?) {
+        let model = txt["model"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedModel = (model?.isEmpty == false) ? model : nil
+        let rawDeviceID = txt["deviceid"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedMAC = normalizeMAC(rawDeviceID)
+        return (normalizedModel, normalizedMAC)
+    }
+
+    nonisolated static func isLikelyLGAirPlay(name: String, model: String?) -> Bool {
+        let combined = "\(name) \(model ?? "")".lowercased()
+        let rejectMarkers = ["appletv", "apple tv", "homepod", "macbook", "imac", "mac mini", "mac studio", "mac pro"]
+        if rejectMarkers.contains(where: { combined.contains($0) }) {
+            return false
+        }
+        let lgMarkers = ["lg ", "[lg]", "webos", "oled", "qned", "nanocell", "uhd", "lge"]
+        return lgMarkers.contains(where: { combined.contains($0) })
+    }
+
+    nonisolated static func mergeCandidates(
+        ssdp: [DiscoveryCandidate],
+        mdns: [DiscoveryCandidate],
+        localIPs: Set<String>
+    ) -> [DiscoveryCandidate] {
+        var merged: [DiscoveryCandidate] = []
+
+        for candidate in ssdp + mdns {
+            let ip = candidate.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ip.isEmpty, !localIPs.contains(ip) else { continue }
+
+            let normMAC = normalizeMAC(candidate.macAddress)
+            if let existingIndex = merged.firstIndex(where: { existing in
+                existing.ip == ip || (normMAC != nil && existing.macAddress == normMAC)
+            }) {
+                let existing = merged[existingIndex]
+                merged[existingIndex] = DiscoveryCandidate(
+                    ip: existing.ip,
+                    name: existing.name ?? candidate.name,
+                    location: existing.location ?? candidate.location,
+                    macAddress: existing.macAddress ?? normMAC,
+                    model: existing.model ?? candidate.model,
+                    uuid: existing.uuid ?? candidate.uuid
+                )
+            } else {
+                merged.append(
+                    DiscoveryCandidate(
+                        ip: ip,
+                        name: candidate.name,
+                        location: candidate.location,
+                        macAddress: normMAC,
+                        model: candidate.model,
+                        uuid: candidate.uuid
+                    )
+                )
+            }
+        }
+
+        return merged.sorted { $0.ip < $1.ip }
+    }
+
+    nonisolated static func localIPv4Addresses() -> Set<String> {
+        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
+        guard Darwin.getifaddrs(&ifaddrsPtr) == 0, let firstAddr = ifaddrsPtr else {
+            return []
+        }
+        defer { Darwin.freeifaddrs(firstAddr) }
+
+        var ips: Set<String> = ["127.0.0.1"]
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            guard let addrPtr = current.pointee.ifa_addr,
+                  addrPtr.pointee.sa_family == sa_family_t(AF_INET) else {
+                continue
+            }
+            var addr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                $0.pointee.sin_addr
+            }
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if Darwin.inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN)) != nil {
+                let endIndex = buffer.firstIndex(of: 0) ?? buffer.endIndex
+                let bytes = buffer[..<endIndex].map { UInt8(bitPattern: $0) }
+                let ip = String(decoding: bytes, as: UTF8.self)
+                if !ip.isEmpty {
+                    ips.insert(ip)
+                }
+            }
+        }
+        return ips
+    }
+
+    // MARK: - mDNS / Bonjour (`NWBrowser`)
+
+    private final class MDNSCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var results: [NWBrowser.Result] = []
+
+        func update(_ newResults: Set<NWBrowser.Result>) {
+            lock.lock()
+            results = Array(newResults)
+            lock.unlock()
+        }
+
+        func snapshot() -> [NWBrowser.Result] {
+            lock.lock()
+            defer { lock.unlock() }
+            return results
+        }
+    }
+
+    nonisolated private static func performMDNSSearch(timeoutSeconds: TimeInterval) async -> [DiscoveryCandidate] {
+        let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(type: "_airplay._tcp", domain: nil)
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = false
+        let browser = NWBrowser(for: descriptor, using: parameters)
+        let collector = MDNSCollector()
+        let queue = DispatchQueue(label: "tvbar.mdns.browser")
+
+        browser.browseResultsChangedHandler = { results, _ in
+            collector.update(results)
+        }
+        browser.start(queue: queue)
+
+        try? await Task.sleep(for: .seconds(timeoutSeconds))
+        browser.cancel()
+
+        let results = collector.snapshot()
+        return await withTaskGroup(of: DiscoveryCandidate?.self) { group in
+            for result in results {
+                group.addTask {
+                    guard case let .service(serviceName, _, _, _) = result.endpoint else {
+                        return nil
+                    }
+
+                    var txtDict: [String: String] = [:]
+                    if case let .bonjour(record) = result.metadata {
+                        txtDict = record.dictionary
+                    }
+                    let parsed = parseAirPlayTXTRecord(txtDict)
+                    // Fast reject obvious Apple devices before resolving IPs.
+                    let lower = "\(serviceName) \(parsed.model ?? "")".lowercased()
+                    if lower.contains("appletv") || lower.contains("apple tv") || lower.contains("homepod") {
+                        return nil
+                    }
+
+                    guard let ip = await resolveIPv4(for: result.endpoint, timeoutSeconds: 1.0) else {
+                        return nil
+                    }
+                    return DiscoveryCandidate(
+                        ip: ip,
+                        name: serviceName,
+                        location: nil,
+                        macAddress: parsed.macAddress,
+                        model: parsed.model
+                    )
+                }
+            }
+
+            var candidates: [DiscoveryCandidate] = []
+            for await candidate in group {
+                if let candidate {
+                    candidates.append(candidate)
+                }
+            }
+            return candidates
+        }
+    }
+
+    private final class OnceGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !finished else { return false }
+            finished = true
+            return true
+        }
+    }
+
+    nonisolated private static func resolveIPv4(for endpoint: NWEndpoint, timeoutSeconds: TimeInterval) async -> String? {
+        let params = NWParameters.tcp
+        let connection = NWConnection(to: endpoint, using: params)
+        let queue = DispatchQueue(label: "tvbar.mdns.resolve")
+
+        return await withCheckedContinuation { continuation in
+            let gate = OnceGate()
+            let finish: @Sendable (String?) -> Void = { value in
+                guard gate.claim() else { return }
+                connection.cancel()
+                continuation.resume(returning: value)
+            }
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if let remote = connection.currentPath?.remoteEndpoint,
+                       case let .hostPort(host, _) = remote {
+                        let raw = "\(host)".components(separatedBy: "%").first ?? "\(host)"
+                        var addr = in_addr()
+                        if Darwin.inet_pton(AF_INET, raw, &addr) == 1 {
+                            finish(raw)
+                            return
+                        }
+                    }
+                    finish(nil)
+                case .failed, .cancelled:
+                    finish(nil)
+                default:
+                    break
+                }
+            }
+
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                finish(nil)
+            }
+        }
+    }
+
+    nonisolated private static func probeWebOSPort(ip: String, timeoutSeconds: TimeInterval = 0.8) async -> Bool {
+        for port in [UInt16(3001), UInt16(3000)] {
+            if await canConnectTCP(ip: ip, port: port, timeoutSeconds: timeoutSeconds) {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated private static func canConnectTCP(ip: String, port: UInt16, timeoutSeconds: TimeInterval) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return false }
+        let connection = NWConnection(host: NWEndpoint.Host(ip), port: nwPort, using: .tcp)
+        let queue = DispatchQueue(label: "tvbar.discovery.probe")
+
+        return await withCheckedContinuation { continuation in
+            let gate = OnceGate()
+            let finish: @Sendable (Bool) -> Void = { ok in
+                guard gate.claim() else { return }
+                connection.cancel()
+                continuation.resume(returning: ok)
+            }
+
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    finish(true)
+                case .failed, .cancelled:
+                    finish(false)
+                default:
+                    break
+                }
+            }
+
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                finish(false)
+            }
+        }
+    }
+
+    // MARK: - SSDP Search
+
+    nonisolated private static func performSSDPSearch(timeoutSeconds: TimeInterval) -> [DiscoveryCandidate] {
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { return [] }
         defer { Darwin.close(fd) }
@@ -177,7 +510,7 @@ final class TVDiscovery {
             }
         }
 
-        var candidatesByIP: [String: SSDPCandidate] = [:]
+        var candidatesByIP: [String: DiscoveryCandidate] = [:]
         var buffer = [UInt8](repeating: 0, count: 4096)
         let deadline = Date().addingTimeInterval(timeoutSeconds)
 
@@ -216,13 +549,13 @@ final class TVDiscovery {
             guard let ip, !ip.isEmpty else { continue }
 
             if let existing = candidatesByIP[ip] {
-                candidatesByIP[ip] = SSDPCandidate(
+                candidatesByIP[ip] = DiscoveryCandidate(
                     ip: ip,
                     location: existing.location ?? locationURL,
                     uuid: existing.uuid ?? uuid
                 )
             } else {
-                candidatesByIP[ip] = SSDPCandidate(ip: ip, location: locationURL, uuid: uuid)
+                candidatesByIP[ip] = DiscoveryCandidate(ip: ip, location: locationURL, uuid: uuid)
             }
         }
 
@@ -314,7 +647,7 @@ final class TVDiscovery {
         return enInterfaces.isEmpty ? otherInterfaces : enInterfaces
     }
 
-    nonisolated private static func isLikelyLGWebOS(_ response: String) -> Bool {
+    nonisolated static func isLikelyLGWebOS(_ response: String) -> Bool {
         let lower = response.lowercased()
         let markers = [
             "urn:lge-com:service:webos-second-screen",
@@ -328,7 +661,7 @@ final class TVDiscovery {
         return markers.contains { lower.contains($0) }
     }
 
-    nonisolated private static func parseUUID(fromUSN usn: String?) -> String? {
+    nonisolated static func parseUUID(fromUSN usn: String?) -> String? {
         guard let usn else { return nil }
         let trimmed = usn.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -345,7 +678,7 @@ final class TVDiscovery {
         return cleaned.isEmpty ? nil : cleaned
     }
 
-    nonisolated private static func headerValue(named name: String, in response: String) -> String? {
+    nonisolated static func headerValue(named name: String, in response: String) -> String? {
         let targetPrefix = name.lowercased() + ":"
         for line in response.components(separatedBy: CharacterSet.newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -386,7 +719,7 @@ final class TVDiscovery {
         return parseFriendlyName(from: data)
     }
 
-    nonisolated private static func parseFriendlyName(from data: Data) -> String? {
+    nonisolated static func parseFriendlyName(from data: Data) -> String? {
         let delegate = FriendlyNameXMLParser()
         let parser = XMLParser(data: data)
         parser.delegate = delegate

@@ -1,4 +1,4 @@
-.PHONY: app run install icon uninstall clean
+.PHONY: app run install check test release icon uninstall clean
 
 app:
 	./scripts/build-app.sh
@@ -8,6 +8,15 @@ run: app
 
 install: app
 	./scripts/install-app.sh
+
+check:
+	./scripts/install-app.sh --check
+
+test:
+	./scripts/swiftpm.sh test
+
+release:
+	./scripts/build-app.sh --archive
 
 icon:
 	./scripts/make-icon.sh

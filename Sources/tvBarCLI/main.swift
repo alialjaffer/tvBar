@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import TVBarStorage
 
 // MARK: - Models & Config Store
 
@@ -15,8 +16,17 @@ struct SavedTV: Codable, Equatable, Sendable {
 struct TVConfigStore: Sendable {
     static let appSuiteName = "com.tvbar.app"
     static let lastIPKey = "tvbar.lastIP"
-    static let clientKeysKey = "tvbar.clientKeys"
     static let savedTVsKey = "tvbar.savedTVs"
+
+    let keyStore: ClientKeyStore
+
+    init(keyStore: ClientKeyStore = ClientKeyStore(
+        fileURL: ClientKeyStore.defaultFileURL,
+        defaults: UserDefaults(suiteName: appSuiteName) ?? .standard,
+        legacyFileURL: ClientKeyStore.defaultLegacyFileURL
+    )) {
+        self.keyStore = keyStore
+    }
 
     private func defaultStores() -> [UserDefaults] {
         var stores: [UserDefaults] = []
@@ -76,31 +86,11 @@ struct TVConfigStore: Sendable {
     }
 
     func loadClientKey(for ip: String) -> String? {
-        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedIP.isEmpty else { return nil }
-
-        for defaults in defaultStores() {
-            if let dict = defaults.dictionary(forKey: Self.clientKeysKey) as? [String: String],
-               let key = dict[trimmedIP], !key.isEmpty {
-                return key
-            }
-        }
-
-        let legacyURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("webos-kb/.client-keys.json")
-        if let data = try? Data(contentsOf: legacyURL),
-           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-           let key = dict[trimmedIP], !key.isEmpty {
-            return key
-        }
-        return nil
+        keyStore.key(forIP: ip)
     }
 
     func saveClientKey(_ key: String, for ip: String) {
-        let defaults = UserDefaults(suiteName: Self.appSuiteName) ?? .standard
-        var dict = defaults.dictionary(forKey: Self.clientKeysKey) as? [String: String] ?? [:]
-        dict[ip] = key
-        defaults.set(dict, forKey: Self.clientKeysKey)
+        keyStore.setKey(key, forIP: ip)
     }
 }
 

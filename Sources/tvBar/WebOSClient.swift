@@ -1,6 +1,9 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
+import Security
+import TVBarStorage
 
 enum ConnectionStatus: String {
     case disconnected
@@ -23,6 +26,17 @@ enum ConnectionStatus: String {
 private final class TrustAllSessionDelegate: NSObject, URLSessionDelegate, URLSessionWebSocketDelegate, @unchecked Sendable {
     var onOpen: (@Sendable () -> Void)?
     var onClose: (@Sendable (Error?) -> Void)?
+    var onFingerprint: (@Sendable (String) -> Void)?
+
+    static func leafCertSHA256(from trust: SecTrust) -> String? {
+        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            return nil
+        }
+        let data = SecCertificateCopyData(leaf) as Data
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -31,6 +45,9 @@ private final class TrustAllSessionDelegate: NSObject, URLSessionDelegate, URLSe
     ) {
         if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
            let trust = challenge.protectionSpace.serverTrust {
+            if let fp = Self.leafCertSHA256(from: trust) {
+                onFingerprint?(fp)
+            }
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.performDefaultHandling, nil)
@@ -90,12 +107,25 @@ final class WebOSClient {
     var webOSMajorVersion: Int?
     var tvModelName: String?
     var isScreenOff = false
+    var powerState: String?
+    var runningAppIDs: Set<String> = []
+    var energySaving: String?
     var isAwaitingPin = false
     var isTurningOff = false
     var apps: [TVApp] = []
     var inputs: [TVInput] = []
+    struct IdentityMismatch: Equatable {
+        let ip: String
+        let expectedFingerprint: String
+        let observedFingerprint: String
+    }
+
     var foregroundAppId: String?
     var errorMessage: String?
+    var identityMismatch: IdentityMismatch?
+    var expectedFingerprintForIP: ((String) -> String?)?
+    var onFingerprintObserved: ((String, String) -> Void)?
+    var onForgetIdentity: ((String) -> Void)?
 
     private var ssapSession: URLSession?
     private var ssapDelegate: TrustAllSessionDelegate?
@@ -112,23 +142,19 @@ final class WebOSClient {
     private var keepaliveTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var turningOffTask: Task<Void, Never>?
+    private var volumeThrottleTask: Task<Void, Never>?
+    private var pendingVolume: Int?
+    private var lastVolumeSentAt: ContinuousClock.Instant?
+    private var isDraggingVolume = false
     private var reconnectAttempt = 0
     private var pointerReconnecting = false
     private var intentionalDisconnect = false
     private var pendingPairingType = "PROMPT"
-    private var wakeObserver: NSObjectProtocol?
+    private var lastObservedFingerprint: String?
+    private var activeConnectIP = ""
 
     init() {
-        self.ip = UserDefaults.standard.string(forKey: "tvbar.lastIP") ?? "192.168.8.182"
-        self.wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.connect()
-            }
-        }
+        self.ip = UserDefaults.standard.string(forKey: "tvbar.lastIP") ?? ""
     }
 
     func connect(to newIP: String? = nil) {
@@ -146,6 +172,9 @@ final class WebOSClient {
         guard !ip.isEmpty else { return }
 
         pendingPairingType = pairingType
+        activeConnectIP = ip
+        lastObservedFingerprint = nil
+        identityMismatch = nil
         isAwaitingPin = false
         clearTurningOff()
         intentionalDisconnect = false
@@ -157,6 +186,7 @@ final class WebOSClient {
         let gen = connectGeneration
         status = .connecting
         errorMessage = nil
+        DiagnosticsLog.log("ssap", "Connecting to \(ip) (pairing=\(pairingType))")
 
         let urls = [
             URL(string: "wss://\(ip):3001")!,
@@ -166,6 +196,23 @@ final class WebOSClient {
         Task {
             await tryConnect(urls: urls, index: 0, generation: gen)
         }
+    }
+
+    func trustMismatchAndRepair() {
+        guard let mismatch = identityMismatch else { return }
+        identityMismatch = nil
+        deleteClientKey(for: mismatch.ip)
+        onForgetIdentity?(mismatch.ip)
+        connect(to: mismatch.ip)
+    }
+
+    func cancelMismatch() {
+        identityMismatch = nil
+        disconnect()
+    }
+
+    func forgetCredentials(for ip: String) {
+        deleteClientKey(for: ip)
     }
 
     func submitPIN(_ pin: String) {
@@ -213,8 +260,14 @@ final class WebOSClient {
         ssapDelegate = nil
 
         callbacks.removeAll()
+        volumeThrottleTask?.cancel()
+        volumeThrottleTask = nil
+        pendingVolume = nil
+        isDraggingVolume = false
         keyboardFocused = false
         foregroundAppId = nil
+        runningAppIDs.removeAll()
+        powerState = nil
         isScreenOff = false
     }
 
@@ -266,6 +319,13 @@ final class WebOSClient {
                 }
             }
 
+            delegate.onFingerprint = { fp in
+                Task { @MainActor in
+                    guard generation == self.connectGeneration else { return }
+                    self.lastObservedFingerprint = fp
+                }
+            }
+
             delegate.onOpen = {
                 Task { @MainActor in
                     handshakeTimer.cancel()
@@ -298,6 +358,37 @@ final class WebOSClient {
 
         if opened {
             reconnectAttempt = 0
+            let expected = expectedFingerprintForIP?(activeConnectIP)
+            let observed = lastObservedFingerprint
+            if let expected, !expected.isEmpty {
+                if let observed, observed != expected {
+                    DiagnosticsLog.log("security", "TLS fingerprint mismatch at \(activeConnectIP)")
+                    intentionalDisconnect = true
+                    tearDownSockets()
+                    identityMismatch = IdentityMismatch(
+                        ip: activeConnectIP,
+                        expectedFingerprint: expected,
+                        observedFingerprint: observed
+                    )
+                    status = .error
+                    errorMessage = "TV identity changed at \(activeConnectIP)"
+                    return
+                }
+                if observed == nil && url.scheme?.lowercased() == "ws" {
+                    DiagnosticsLog.log("security", "Refusing plaintext downgrade for pinned TV \(activeConnectIP)")
+                    intentionalDisconnect = true
+                    tearDownSockets()
+                    identityMismatch = IdentityMismatch(
+                        ip: activeConnectIP,
+                        expectedFingerprint: expected,
+                        observedFingerprint: "plaintext (ws://)"
+                    )
+                    status = .error
+                    errorMessage = "TV refused TLS at \(activeConnectIP)"
+                    return
+                }
+            }
+            DiagnosticsLog.log("ssap", "Connected to \(DiagnosticsLog.redactURL(url))")
             listenSSAP(generation: generation)
             sendRegister()
         } else {
@@ -312,6 +403,7 @@ final class WebOSClient {
             } else {
                 status = .error
                 errorMessage = "Could not reach \(ip)"
+                DiagnosticsLog.log("ssap", "Failed to reach \(ip)")
                 scheduleReconnect()
             }
         }
@@ -323,13 +415,17 @@ final class WebOSClient {
         keepaliveTask = nil
         keyboardFocused = false
         foregroundAppId = nil
+        runningAppIDs.removeAll()
+        powerState = nil
         isScreenOff = false
         isAwaitingPin = false
         if !intentionalDisconnect {
+            DiagnosticsLog.log("ssap", "Socket dropped: \(error?.localizedDescription ?? "closed")")
             status = .connecting
             errorMessage = nil
             scheduleReconnect()
         } else {
+            DiagnosticsLog.log("ssap", "Disconnected intentionally")
             status = .disconnected
         }
     }
@@ -448,11 +544,15 @@ final class WebOSClient {
             if let key = payload["client-key"] as? String, !key.isEmpty {
                 saveClientKey(key, for: ip)
             }
+            if let fp = lastObservedFingerprint {
+                onFingerprintObserved?(ip, fp)
+            }
             status = .connected
             isAwaitingPin = false
             pendingPairingType = "PROMPT"
             clearTurningOff()
             errorMessage = nil
+            DiagnosticsLog.log("ssap", "Registered with \(ip)")
             let gen = connectGeneration
             setupPointerSocket(generation: gen)
             fetchSoftwareInfo()
@@ -463,6 +563,8 @@ final class WebOSClient {
             fetchLaunchPoints()
             fetchInputs()
             subscribeForegroundApp()
+            subscribeRunningApps()
+            subscribePowerState()
             startKeepalive(generation: gen)
             return
         }
@@ -471,6 +573,7 @@ final class WebOSClient {
             status = .error
             isAwaitingPin = false
             errorMessage = msg["error"] as? String ?? "Pairing rejected"
+            DiagnosticsLog.log("ssap", "Registration error: \(errorMessage ?? "unknown")")
             return
         }
 
@@ -609,14 +712,14 @@ final class WebOSClient {
                 if let muted = volStatus["muteStatus"] as? Bool {
                     self.isMuted = muted
                 }
-                if let volume = volStatus["volume"] as? Int {
+                if !self.isDraggingVolume, let volume = volStatus["volume"] as? Int {
                     self.volume = volume
                 }
             } else {
                 if let muted = payload["muted"] as? Bool {
                     self.isMuted = muted
                 }
-                if let volume = payload["volume"] as? Int {
+                if !self.isDraggingVolume, let volume = payload["volume"] as? Int {
                     self.volume = volume
                 }
             }
@@ -654,13 +757,16 @@ final class WebOSClient {
     private func subscribePictureAndSoundSettings() {
         subscribe(
             uri: "ssap://settings/getSystemSettings",
-            payload: ["category": "picture", "keys": ["pictureMode", "backlight"]]
+            payload: ["category": "picture", "keys": ["pictureMode", "backlight", "energySaving"]]
         ) { [weak self] msg in
             guard let self,
                   let payload = msg["payload"] as? [String: Any],
                   let settings = payload["settings"] as? [String: Any] else { return }
             if let mode = settings["pictureMode"] as? String, !mode.isEmpty {
                 self.pictureMode = mode
+            }
+            if let saving = settings["energySaving"] as? String, !saving.isEmpty {
+                self.energySaving = saving
             }
             if let level = settings["backlight"] as? Int {
                 self.backlight = level
@@ -683,7 +789,7 @@ final class WebOSClient {
         }
     }
 
-    private static func isSSAPError(_ msg: [String: Any]) -> Bool {
+    static func isSSAPError(_ msg: [String: Any]) -> Bool {
         if msg["type"] as? String == "error" { return true }
         if let payload = msg["payload"] as? [String: Any],
            let rv = payload["returnValue"] as? Bool, !rv {
@@ -692,7 +798,7 @@ final class WebOSClient {
         return false
     }
 
-    private static func parseWebOSMajorVersion(from productName: String) -> Int? {
+    static func parseWebOSMajorVersion(from productName: String) -> Int? {
         let lower = productName.lowercased()
         let searchRange: Range<String.Index>
         if let webosRange = lower.range(of: "webos") {
@@ -712,7 +818,7 @@ final class WebOSClient {
         return Int(digits)
     }
 
-    private static func extractYouTubeVideoID(from raw: String) -> String? {
+    static func extractYouTubeVideoID(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let normalized = (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"))
@@ -825,9 +931,119 @@ final class WebOSClient {
         request(uri: "ssap://com.webos.service.ime/sendEnterKey", payload: [:])
     }
 
+    static func validatedURLString(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+
+        let lower = trimmed.lowercased()
+        let hasHTTPScheme = lower.hasPrefix("http://") || lower.hasPrefix("https://")
+
+        if !hasHTTPScheme {
+            if trimmed.contains("://") {
+                return nil
+            }
+            let slashIndex = trimmed.firstIndex(of: "/") ?? trimmed.endIndex
+            let prefix = trimmed[..<slashIndex]
+            if let colonIndex = prefix.firstIndex(of: ":") {
+                let afterColon = prefix[prefix.index(after: colonIndex)...]
+                guard !afterColon.isEmpty, afterColon.allSatisfy(\.isNumber) else {
+                    return nil
+                }
+            }
+        }
+
+        let candidate = hasHTTPScheme ? trimmed : "https://\(trimmed)"
+        guard let components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
+        }
+
+        if host == "localhost" {
+            return candidate
+        }
+
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }) else {
+            return nil
+        }
+
+        let isIPv4 = labels.count == 4 && labels.allSatisfy { label in
+            guard let byte = UInt8(label) else { return false }
+            return String(byte) == String(label)
+        }
+        if isIPv4 {
+            return candidate
+        }
+
+        let tld = labels.last!
+        let isValidTLD = tld.count >= 2 && (tld.allSatisfy(\.isLetter) || tld.hasPrefix("xn--"))
+        guard isValidTLD else {
+            return nil
+        }
+
+        return candidate
+    }
+
     func setVolume(_ level: Int) {
         let clamped = max(0, min(100, level))
         volume = clamped
+        lastVolumeSentAt = .now
+        request(uri: "ssap://audio/setVolume", payload: ["volume": clamped])
+    }
+
+    func beginVolumeDrag() {
+        isDraggingVolume = true
+    }
+
+    func updateVolumeDuringDrag(_ level: Int) {
+        let clamped = max(0, min(100, level))
+        volume = clamped
+        pendingVolume = clamped
+        let minInterval: Duration = .milliseconds(160)
+        let now = ContinuousClock.now
+
+        if let last = lastVolumeSentAt {
+            let elapsed = last.duration(to: now)
+            if elapsed >= minInterval {
+                volumeThrottleTask?.cancel()
+                volumeThrottleTask = nil
+                pendingVolume = nil
+                lastVolumeSentAt = now
+                request(uri: "ssap://audio/setVolume", payload: ["volume": clamped])
+            } else if volumeThrottleTask == nil {
+                let remaining = minInterval - elapsed
+                volumeThrottleTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: remaining)
+                    guard !Task.isCancelled, let self else { return }
+                    self.volumeThrottleTask = nil
+                    if let target = self.pendingVolume {
+                        self.pendingVolume = nil
+                        self.lastVolumeSentAt = .now
+                        self.request(uri: "ssap://audio/setVolume", payload: ["volume": target])
+                    }
+                }
+            }
+        } else {
+            pendingVolume = nil
+            lastVolumeSentAt = now
+            request(uri: "ssap://audio/setVolume", payload: ["volume": clamped])
+        }
+    }
+
+    func endVolumeDrag(finalLevel: Int) {
+        let clamped = max(0, min(100, finalLevel))
+        volumeThrottleTask?.cancel()
+        volumeThrottleTask = nil
+        pendingVolume = nil
+        isDraggingVolume = false
+        volume = clamped
+        lastVolumeSentAt = .now
         request(uri: "ssap://audio/setVolume", payload: ["volume": clamped])
     }
 
@@ -870,25 +1086,80 @@ final class WebOSClient {
         }
     }
 
-    func openURL(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    func createToast(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        request(uri: "ssap://system.notifications/createToast", payload: ["message": trimmed])
+    }
+
+    @discardableResult
+    func openURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
 
         if let videoId = Self.extractYouTubeVideoID(from: trimmed) {
+            DiagnosticsLog.log("url", "Opening YouTube video \(videoId)")
             request(uri: "ssap://system.launcher/launch", payload: [
                 "id": "youtube.leanback.v4",
                 "params": [
                     "contentTarget": "https://www.youtube.com/tv#/watch?v=\(videoId)",
                 ],
             ])
-            return
+            return true
         }
 
-        let lower = trimmed.lowercased()
-        let urlString = (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
-            ? trimmed
-            : "https://\(trimmed)"
+        guard let urlString = Self.validatedURLString(from: trimmed) else {
+            DiagnosticsLog.log("url", "Rejected invalid URL: \(DiagnosticsLog.redactURL(trimmed))")
+            return false
+        }
+        DiagnosticsLog.log("url", "Opening URL: \(DiagnosticsLog.redactURL(urlString))")
         request(uri: "ssap://system.launcher/open", payload: ["target": urlString])
+        return true
+    }
+
+    static let energySavingOptions = [
+        "off", "min", "med", "max", "screen_off",
+    ]
+
+    static func parsePowerState(from msg: [String: Any]) -> (state: String, isScreenOff: Bool)? {
+        guard !isSSAPError(msg),
+              let payload = msg["payload"] as? [String: Any],
+              let state = (payload["state"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !state.isEmpty else {
+            return nil
+        }
+        let lower = state.lowercased()
+        let off = lower.contains("screen off")
+            || lower.contains("screen saver")
+            || lower.contains("standby")
+        return (state, off)
+    }
+
+    static func displaySettingsPayload(category: String, settings: [String: Any]) -> [String: Any] {
+        [
+            "category": category,
+            "settings": settings,
+        ]
+    }
+
+    func subscribePowerState() {
+        let legacyURI = "ssap://com.webos.service.tv.power/getPowerState"
+        let modernURI = "ssap://com.webos.service.tvpower/power/getPowerState"
+        let uri = (webOSMajorVersion ?? 20) < 5 ? legacyURI : modernURI
+        subscribe(uri: uri) { [weak self] msg in
+            guard let self, let parsed = Self.parsePowerState(from: msg) else { return }
+            self.powerState = parsed.state
+            self.isScreenOff = parsed.isScreenOff
+            DiagnosticsLog.log("power", "TV powerState=\(parsed.state) isScreenOff=\(parsed.isScreenOff)")
+        }
+    }
+
+    func setEnergySaving(_ level: String) {
+        let trimmed = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return }
+        energySaving = trimmed
+        DiagnosticsLog.log("display", "Setting energySaving=\(trimmed)")
+        setSystemSettings(category: "picture", settings: ["energySaving": trimmed])
     }
 
     func turnOffScreen() {
@@ -969,25 +1240,15 @@ final class WebOSClient {
     // MARK: - Client Key Persistence
 
     private func loadClientKey(for ip: String) -> String? {
-        if let dict = UserDefaults.standard.dictionary(forKey: "tvbar.clientKeys") as? [String: String],
-           let key = dict[ip] {
-            return key
-        }
-        let legacyURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("webos-kb/.client-keys.json")
-        if let data = try? Data(contentsOf: legacyURL),
-           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-           let key = dict[ip] {
-            saveClientKey(key, for: ip)
-            return key
-        }
-        return nil
+        ClientKeyStore.shared.key(forIP: ip)
     }
 
     private func saveClientKey(_ key: String, for ip: String) {
-        var dict = UserDefaults.standard.dictionary(forKey: "tvbar.clientKeys") as? [String: String] ?? [:]
-        dict[ip] = key
-        UserDefaults.standard.set(dict, forKey: "tvbar.clientKeys")
+        ClientKeyStore.shared.setKey(key, forIP: ip)
+    }
+
+    private func deleteClientKey(for ip: String) {
+        ClientKeyStore.shared.removeKey(forIP: ip)
     }
 
     private static let registrationPayload: [String: Any] = [

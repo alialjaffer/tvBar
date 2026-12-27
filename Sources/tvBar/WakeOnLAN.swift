@@ -5,15 +5,22 @@ enum WakeOnLAN {
     private static let broadcastPorts: [UInt16] = [9, 7]
     private static let magicPacketSize = 102
 
-    static func send(macAddress: String, ip: String? = nil) -> Bool {
+    static func magicPacket(for macAddress: String) -> [UInt8]? {
         guard let macBytes = parseMACBytes(macAddress), macBytes.count == 6 else {
-            return false
+            return nil
         }
 
         var packet = [UInt8](repeating: 0xFF, count: 6)
         packet.reserveCapacity(magicPacketSize)
         for _ in 0..<16 {
             packet.append(contentsOf: macBytes)
+        }
+        return packet
+    }
+
+    static func send(macAddress: String, ip: String? = nil) -> Bool {
+        guard let packet = magicPacket(for: macAddress) else {
+            return false
         }
 
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -186,7 +193,7 @@ enum WakeOnLAN {
         }.value
     }
 
-    private static func parseARPMAC(from output: String) -> String? {
+    static func parseARPMAC(from output: String) -> String? {
         let tokens = output.split(whereSeparator: { $0.isWhitespace })
         guard let atIndex = tokens.firstIndex(of: "at"),
               tokens.index(after: atIndex) < tokens.endIndex else {
@@ -202,7 +209,7 @@ enum WakeOnLAN {
         return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
-    private static func parseMACBytes(_ macAddress: String) -> [UInt8]? {
+    static func parseMACBytes(_ macAddress: String) -> [UInt8]? {
         let trimmed = macAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         let separator: Character
         if trimmed.contains(":") && !trimmed.contains("-") {

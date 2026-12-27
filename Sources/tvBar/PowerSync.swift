@@ -8,6 +8,7 @@ final class PowerSync {
     static let storageKey = "tvbar.powerSync"
     static let onlySleepOnMacInputKey = "tvbar.onlySleepOnMacInput"
     static let switchToMacOnWakeKey = "tvbar.switchToMacOnWake"
+    static let displaySleepOLEDKey = "tvbar.displaySleepOLED"
 
     var isEnabled: Bool {
         didSet {
@@ -27,6 +28,12 @@ final class PowerSync {
         }
     }
 
+    var displaySleepOLED: Bool {
+        didSet {
+            defaults.set(displaySleepOLED, forKey: Self.displaySleepOLEDKey)
+        }
+    }
+
     @ObservationIgnored
     private let defaults: UserDefaults
 
@@ -40,7 +47,10 @@ final class PowerSync {
     nonisolated(unsafe) private var sleepObserver: NSObjectProtocol?
 
     @ObservationIgnored
-    nonisolated(unsafe) private var screensWakeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var screenSleepObserver: NSObjectProtocol?
+
+    @ObservationIgnored
+    nonisolated(unsafe) private var screenWakeObserver: NSObjectProtocol?
 
     @ObservationIgnored
     nonisolated(unsafe) private var powerOffObserver: NSObjectProtocol?
@@ -60,19 +70,16 @@ final class PowerSync {
             self.onlySleepOnMacInput = defaults.bool(forKey: Self.onlySleepOnMacInputKey)
         }
         self.switchToMacOnWake = defaults.bool(forKey: Self.switchToMacOnWakeKey)
+        self.displaySleepOLED = defaults.bool(forKey: Self.displaySleepOLEDKey)
     }
 
     deinit {
         wakeReconnectTask?.cancel()
         let center = NSWorkspace.shared.notificationCenter
-        if let sleepObserver {
-            center.removeObserver(sleepObserver)
-        }
-        if let screensWakeObserver {
-            center.removeObserver(screensWakeObserver)
-        }
-        if let powerOffObserver {
-            center.removeObserver(powerOffObserver)
+        for observer in [sleepObserver, screenSleepObserver, screenWakeObserver, powerOffObserver] {
+            if let observer {
+                center.removeObserver(observer)
+            }
         }
     }
 
@@ -82,20 +89,55 @@ final class PowerSync {
         installObservers()
     }
 
+    nonisolated static func shouldAllowSleepAction(
+        onlySleepOnMacInput: Bool,
+        macInputId: String?,
+        foregroundAppId: String?,
+        inputs: [TVInput]
+    ) -> Bool {
+        guard onlySleepOnMacInput,
+              let macInputId,
+              !macInputId.isEmpty else {
+            return true
+        }
+        return isForegroundOnMacInput(
+            macInputId: macInputId,
+            foregroundAppId: foregroundAppId,
+            inputs: inputs
+        )
+    }
+
+    nonisolated static func isForegroundOnMacInput(
+        macInputId: String,
+        foregroundAppId: String?,
+        inputs: [TVInput]
+    ) -> Bool {
+        guard let foreground = foregroundAppId, !foreground.isEmpty else {
+            return false
+        }
+        if let targetAppId = inputs.first(where: { $0.id == macInputId })?.appId,
+           !targetAppId.isEmpty,
+           foreground == targetAppId {
+            return true
+        }
+        let normalizedInputID = macInputId.replacingOccurrences(of: "_", with: "").lowercased()
+        if !normalizedInputID.isEmpty, foreground.lowercased().contains(normalizedInputID) {
+            return true
+        }
+        return false
+    }
+
     private func installObservers() {
         let center = NSWorkspace.shared.notificationCenter
-        if let sleepObserver {
-            center.removeObserver(sleepObserver)
-            self.sleepObserver = nil
+        for observer in [sleepObserver, screenSleepObserver, screenWakeObserver, powerOffObserver] {
+            if let observer {
+                center.removeObserver(observer)
+            }
         }
-        if let screensWakeObserver {
-            center.removeObserver(screensWakeObserver)
-            self.screensWakeObserver = nil
-        }
-        if let powerOffObserver {
-            center.removeObserver(powerOffObserver)
-            self.powerOffObserver = nil
-        }
+        sleepObserver = nil
+        powerOffObserver = nil
+        screenSleepObserver = nil
+        screenWakeObserver = nil
 
         sleepObserver = center.addObserver(
             forName: NSWorkspace.willSleepNotification,
@@ -107,18 +149,6 @@ final class PowerSync {
             }
         }
 
-        // Observe display wake rather than didWakeNotification so background
-        // Power Nap dark wakes do not turn the TV on unexpectedly.
-        screensWakeObserver = center.addObserver(
-            forName: NSWorkspace.screensDidWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handleScreensDidWake()
-            }
-        }
-
         powerOffObserver = center.addObserver(
             forName: NSWorkspace.willPowerOffNotification,
             object: nil,
@@ -126,6 +156,26 @@ final class PowerSync {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleWillPowerOff()
+            }
+        }
+
+        screenSleepObserver = center.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleScreensDidSleep()
+            }
+        }
+
+        screenWakeObserver = center.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleScreensDidWake()
             }
         }
     }
@@ -141,61 +191,87 @@ final class PowerSync {
         wakeReconnectTask = nil
         guard !isPoweringOff, isEnabled, let client else { return }
 
-        if onlySleepOnMacInput,
-           let savedTV = savedTVs?.savedTVs.first(where: { $0.ip == client.ip }),
-           let macInputId = savedTV.macInputId,
-           !macInputId.isEmpty {
-            guard isForegroundOnMacInput(macInputId: macInputId, client: client) else {
-                return
-            }
+        let savedTV = savedTVs?.savedTVs.first(where: { $0.ip == client.ip })
+        guard Self.shouldAllowSleepAction(
+            onlySleepOnMacInput: onlySleepOnMacInput,
+            macInputId: savedTV?.macInputId,
+            foregroundAppId: client.foregroundAppId,
+            inputs: client.inputs
+        ) else {
+            DiagnosticsLog.log("power", "Skipping TV sleep: not on Mac input")
+            return
         }
 
+        DiagnosticsLog.log("power", "Mac sleeping: powering off TV \(client.ip)")
         client.powerOff()
     }
 
-    private func isForegroundOnMacInput(macInputId: String, client: WebOSClient) -> Bool {
-        guard let foreground = client.foregroundAppId, !foreground.isEmpty else {
-            return false
+    private func handleScreensDidSleep() {
+        guard displaySleepOLED, let client, client.status == .connected else { return }
+        let savedTV = savedTVs?.savedTVs.first(where: { $0.ip == client.ip })
+        guard Self.shouldAllowSleepAction(
+            onlySleepOnMacInput: onlySleepOnMacInput,
+            macInputId: savedTV?.macInputId,
+            foregroundAppId: client.foregroundAppId,
+            inputs: client.inputs
+        ) else {
+            DiagnosticsLog.log("power", "Skipping OLED screen off: not on Mac input")
+            return
         }
-        if let targetAppId = client.inputs.first(where: { $0.id == macInputId })?.appId,
-           !targetAppId.isEmpty,
-           foreground == targetAppId {
-            return true
-        }
-        let normalizedInputID = macInputId.replacingOccurrences(of: "_", with: "").lowercased()
-        if !normalizedInputID.isEmpty, foreground.lowercased().contains(normalizedInputID) {
-            return true
-        }
-        return false
+
+        DiagnosticsLog.log("power", "Display slept: turning off OLED screen")
+        client.turnOffScreen()
     }
 
+    /// Single wake coordinator with short retry backoff for both PowerSync-enabled
+    /// and standard wake reconnects. It listens for display wake rather than
+    /// didWakeNotification so background Power Nap dark wakes never turn the TV on.
     private func handleScreensDidWake() {
-        guard !isPoweringOff, isEnabled, let client, let savedTVs else { return }
-        let activeIP = client.ip
-        let savedTV = savedTVs.savedTVs.first(where: { $0.ip == activeIP })
-        let mac = savedTV?.macAddress.flatMap { $0.isEmpty ? nil : $0 }
+        guard !isPoweringOff, let client else { return }
+        let activeIP = client.ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !activeIP.isEmpty else { return }
+
+        let savedTV = savedTVs?.savedTVs.first(where: { $0.ip == activeIP })
+        let mac = isEnabled ? savedTV?.macAddress.flatMap { $0.isEmpty ? nil : $0 } : nil
         let macInputId = savedTV?.macInputId.flatMap { $0.isEmpty ? nil : $0 }
+        let shouldSwitch = isEnabled && switchToMacOnWake && macInputId != nil
 
         if let mac {
+            DiagnosticsLog.log("power", "Display woke: sending Wake-on-LAN to \(activeIP)")
             _ = WakeOnLAN.send(macAddress: mac, ip: activeIP)
+        } else {
+            DiagnosticsLog.log("power", "Display woke: scheduling reconnect for \(activeIP)")
         }
 
-        let shouldSwitch = switchToMacOnWake && macInputId != nil
-        guard mac != nil || shouldSwitch else { return }
-
         wakeReconnectTask?.cancel()
-        wakeReconnectTask = Task { @MainActor [weak self, weak client] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let self, self.isEnabled, let client else { return }
-            if mac != nil || client.status != .connected {
-                client.connect()
-            }
-            guard shouldSwitch, let macInputId else { return }
+        let initialDelay: Duration = mac != nil ? .seconds(2) : .milliseconds(750)
+        let retryDelays: [Duration] = [initialDelay, .seconds(2), .seconds(4)]
 
+        wakeReconnectTask = Task { @MainActor [weak self, weak client] in
+            for (attempt, delay) in retryDelays.enumerated() {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let client else { return }
+                if client.status == .connected {
+                    break
+                }
+                DiagnosticsLog.log("power", "Wake reconnect attempt \(attempt + 1) to \(client.ip)")
+                client.connect()
+                if attempt == retryDelays.count - 1 {
+                    break
+                }
+            }
+
+            guard let self, let client else { return }
+            if self.displaySleepOLED && client.status == .connected && client.isScreenOff {
+                client.turnOnScreen()
+            }
+
+            guard shouldSwitch, let macInputId else { return }
             for _ in 0..<20 {
                 if client.status == .connected {
                     try? await Task.sleep(for: .milliseconds(500))
                     guard !Task.isCancelled, self.isEnabled, client.status == .connected else { return }
+                    DiagnosticsLog.log("power", "Switching TV to Mac input \(macInputId)")
                     client.switchInput(macInputId)
                     return
                 }

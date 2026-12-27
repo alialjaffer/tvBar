@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TVBarStorage
 
 struct SavedTV: Codable, Identifiable, Equatable, Sendable {
     let id: String
@@ -9,6 +10,7 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
     var lastConnected: Date?
     var macInputId: String?
     var uuid: String?
+    var tlsCertFingerprint: String?
 
     init(
         id: String? = nil,
@@ -17,7 +19,8 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
         macAddress: String? = nil,
         lastConnected: Date? = nil,
         macInputId: String? = nil,
-        uuid: String? = nil
+        uuid: String? = nil,
+        tlsCertFingerprint: String? = nil
     ) {
         self.id = id ?? ip
         self.name = name
@@ -26,6 +29,20 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
         self.lastConnected = lastConnected
         self.macInputId = macInputId
         self.uuid = uuid
+        self.tlsCertFingerprint = tlsCertFingerprint
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ip = try container.decode(String.self, forKey: .ip)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ip
+        self.name = try container.decode(String.self, forKey: .name)
+        self.ip = ip
+        self.macAddress = try container.decodeIfPresent(String.self, forKey: .macAddress)
+        self.lastConnected = try container.decodeIfPresent(Date.self, forKey: .lastConnected)
+        self.macInputId = try container.decodeIfPresent(String.self, forKey: .macInputId)
+        self.uuid = try container.decodeIfPresent(String.self, forKey: .uuid)
+        self.tlsCertFingerprint = try container.decodeIfPresent(String.self, forKey: .tlsCertFingerprint)
     }
 }
 
@@ -39,8 +56,10 @@ final class SavedTVStore {
 
     @ObservationIgnored
     private let defaults: UserDefaults
+    private let clientKeys: ClientKeyStore
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, clientKeys: ClientKeyStore = .shared) {
+        self.clientKeys = clientKeys
         self.defaults = defaults
         load()
     }
@@ -83,6 +102,18 @@ final class SavedTVStore {
         save()
     }
 
+    func rename(id: String, to newName: String) {
+        let trimmedName = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty,
+              let index = savedTVs.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        guard savedTVs[index].name != trimmedName else { return }
+        savedTVs[index].name = trimmedName
+        sortTVs()
+        save()
+    }
+
     func updateUUID(_ uuid: String, forIP ip: String) {
         let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedUUID = uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -115,10 +146,8 @@ final class SavedTVStore {
     }
 
     private func migrateClientKey(from oldIP: String, to newIP: String) {
-        var dict = defaults.dictionary(forKey: "tvbar.clientKeys") as? [String: String] ?? [:]
-        if let existingKey = dict[oldIP], dict[newIP] == nil {
-            dict[newIP] = existingKey
-            defaults.set(dict, forKey: "tvbar.clientKeys")
+        if let existingKey = clientKeys.key(forIP: oldIP), clientKeys.key(forIP: newIP) == nil {
+            clientKeys.setKey(existingKey, forIP: newIP)
         }
     }
 
@@ -140,6 +169,32 @@ final class SavedTVStore {
                     lastConnected: nil
                 )
             )
+        }
+
+        save()
+    }
+
+    func updateFingerprint(forIP ip: String, fingerprint: String?) {
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIP.isEmpty else { return }
+
+        let trimmedFP = fingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedFP = (trimmedFP?.isEmpty == false) ? trimmedFP : nil
+
+        if let index = savedTVs.firstIndex(where: { $0.ip == trimmedIP }) {
+            guard savedTVs[index].tlsCertFingerprint != normalizedFP else { return }
+            savedTVs[index].tlsCertFingerprint = normalizedFP
+        } else if let normalizedFP {
+            savedTVs.append(
+                SavedTV(
+                    id: trimmedIP,
+                    name: "LG TV (\(trimmedIP))",
+                    ip: trimmedIP,
+                    tlsCertFingerprint: normalizedFP
+                )
+            )
+        } else {
+            return
         }
 
         save()
@@ -178,6 +233,19 @@ final class SavedTVStore {
         save()
     }
 
+    func clearIdentity(id: String, clearMAC: Bool = false) {
+        guard let index = savedTVs.firstIndex(where: { $0.id == id }) else { return }
+        savedTVs[index].tlsCertFingerprint = nil
+        if clearMAC {
+            savedTVs[index].macAddress = nil
+        }
+        save()
+    }
+
+    func forget(id: String) {
+        remove(id: id)
+    }
+
     func remove(id: String) {
         let beforeCount = savedTVs.count
         savedTVs.removeAll { $0.id == id }
@@ -207,6 +275,16 @@ final class SavedTVStore {
 
         sortTVs()
         save()
+    }
+
+    func sortedActiveFirst(activeIP: String?) -> [SavedTV] {
+        guard let activeIP = activeIP?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !activeIP.isEmpty else {
+            return savedTVs
+        }
+        let active = savedTVs.filter { $0.ip == activeIP }
+        let others = savedTVs.filter { $0.ip != activeIP }
+        return active + others
     }
 
     private func load() {
