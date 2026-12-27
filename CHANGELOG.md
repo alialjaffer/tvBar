@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.1
+
+- Fix pairing failure (`403 blacklisted certificate`) on newer LG webOS 22+/25/26 firmware by switching to an unsigned registration manifest
+- Move GitHub Release workflow to `ubuntu-latest` without relying on GitHub's macOS runner queue
+
 ## v0.4.0
 
 - Added live TV volume numeric readout alongside the remote controls with smooth numeric transitions
