@@ -12,6 +12,9 @@
 - Added DHCP UUID Auto-Follow: tvBar stores each discovered TV's SSDP UUID and automatically updates its saved IP, migrates its pairing key, and reconnects if your router reassigns its IP address
 - Made Mac sleep sync dark-wake and reboot-safe: TV wake now triggers on display wake (`screensDidWakeNotification`) instead of background Power Nap dark wakes, and shutdown/reboot (`willPowerOffNotification`) cancels sleep sync cleanly
 
+![Picture presets and every extra key](https://raw.githubusercontent.com/alialjaffer/tvBar/main/docs/screenshots/features/picture-and-keys.webp)
+![Run scenes or search with Cmd+K](https://raw.githubusercontent.com/alialjaffer/tvBar/main/docs/screenshots/features/scenes-and-palette.webp)
+
 ## v0.6.0
 
 - You can install tvBar with Homebrew: `brew install alialjaffer/tap/tvbar`
@@ -21,6 +24,8 @@
 - Added Sleep Timer picker (15m, 30m, 60m, 90m, Cancel) with a live countdown pill and 1-minute on-TV toast warning before powering off
 - Added right-click Menu Bar quick-menu for Mute/Unmute, Screen Off/On, 30-minute Sleep Timer, Power Off, and Quit
 - Added Private Listening (SoundShare PCM streaming) to stream TV audio directly to your Mac's speakers or headphones with a header toggle and live status banner
+
+![Control audio or listen on your Mac](https://raw.githubusercontent.com/alialjaffer/tvBar/main/docs/screenshots/features/audio-and-listening.webp)
 
 ## v0.5.0
 

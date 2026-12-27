@@ -25,7 +25,9 @@ jobs:
           fetch-depth: 0
 
       - name: Compare the tag with the version of the app
-        run: git show "$TAG:Resources/Info.plist" | grep -qF "<key>CFBundleShortVersionString</key><string>${TAG#v}</string>"
+        run: |
+          version="$(git show "$TAG:Resources/Info.plist" | python3 -c "import plistlib, sys; print(plistlib.loads(sys.stdin.buffer.read())['CFBundleShortVersionString'])")"
+          test "$version" = "${TAG#v}"
 
       - name: Write the notes
         run: ./scripts/release-notes.sh "$TAG" | tee notes.md
