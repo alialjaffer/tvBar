@@ -21,6 +21,18 @@ tvBar is a native macOS menu bar app with **Keyboard + Mouse tracking** for LG w
 
 ## Install
 
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install alialjaffer/tap/tvbar
+ln -sfn "$(brew --prefix)/opt/tvbar/tvBar.app" /Applications/tvBar.app
+open /Applications/tvBar.app
+```
+
+Homebrew builds tvBar from source, so it takes a minute or two. To update, run `brew upgrade tvbar`, then quit and reopen tvBar.
+
+Or use the install script:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alialjaffer/tvBar/main/install.sh | bash
 ```
@@ -46,6 +58,8 @@ There is no signed download, so tvBar builds from source on macOS 14+ (`xcode-se
 **Keep the cloned folder** so tvBar can update itself. Click **Check for updates** in the footer—when a new version is available it switches to **Update** with a link to the changelog.
 
 Run `make uninstall` to remove the app.
+
+If you used Homebrew, run `brew uninstall tvbar && rm /Applications/tvBar.app` instead.
 
 </details>
 
