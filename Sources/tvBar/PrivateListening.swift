@@ -14,7 +14,10 @@ final class PrivateListening {
     private static let maxConnectAttempts = 3
     private static let initialConnectDelay: Duration = .milliseconds(300)
     private static let retryConnectDelay: Duration = .milliseconds(350)
-    private static let startRequestTimeout: Duration = .seconds(6)
+    private static let startRequestTimeout: Duration = .seconds(15)
+    private static let maxStartAttempts = 6
+    private static let startRetryDelay: Duration = .seconds(1)
+    private static let service = "ssap://com.webos.service.soundshare"
 
     private var sessionGeneration = 0
     private var streamRequested = false
@@ -46,6 +49,11 @@ final class PrivateListening {
             return
         }
 
+        guard let key = client.clientKey, let localIP = LocalAddress.ipv4(toward: host) else {
+            statusMessage = "Pair with your TV first."
+            return
+        }
+
         sessionGeneration += 1
         let generation = sessionGeneration
 
@@ -59,42 +67,66 @@ final class PrivateListening {
         connectTask = Task { [weak self] in
             try? await Task.sleep(for: Self.startRequestTimeout)
             guard !Task.isCancelled, let self, generation == self.sessionGeneration, self.isConnecting else { return }
-            self.finishWithError(
-                "TV did not respond — Private Listening may not be supported on this model.",
-                notifyTV: false
-            )
+            self.finishWithError("The TV did not start sending audio. Try again.", notifyTV: true)
         }
 
-        client.request(
-            uri: "ssap://com.webos.service.soundshare/startStreamOut",
-            payload: ["type": "pcm", "port": Int(Self.defaultPort)]
-        ) { [weak self] msg in
-            guard let self, generation == self.sessionGeneration else { return }
-            self.connectTask?.cancel()
-            self.connectTask = nil
+        // The TV refuses startStreamOut until this subscription has registered the client key.
+        client.subscribe(
+            uri: "\(Self.service)/getStreamOutStatus",
+            payload: ["deviceParam": ["key": key], "subscribe": true]
+        ) { _ in }
+        requestStream(
+            from: client,
+            host: host,
+            parameters: ["key": key, "addr": localIP, "port": String(Self.defaultPort)],
+            generation: generation,
+            attempt: 1
+        )
+    }
 
-            let payload = msg["payload"] as? [String: Any] ?? [:]
-            if Self.isSSAPError(msg, payload: payload) {
-                let rawError = (payload["errorText"] as? String)
-                    ?? (msg["error"] as? String)
-                    ?? ""
-                if Self.isUnsupported(rawError) {
+    private func requestStream(
+        from client: WebOSClient,
+        host: String,
+        parameters: [String: String],
+        generation: Int,
+        attempt: Int
+    ) {
+        Task { [weak self, weak client] in
+            try? await Task.sleep(for: Self.startRetryDelay)
+            guard let self, let client, generation == self.sessionGeneration else { return }
+            client.request(
+                uri: "\(Self.service)/startStreamOut",
+                payload: ["deviceParam": parameters]
+            ) { [weak self, weak client] msg in
+                guard let self, let client, generation == self.sessionGeneration else { return }
+                let payload = msg["payload"] as? [String: Any] ?? [:]
+                guard Self.isSSAPError(msg, payload: payload) else {
+                    self.connectToStream(host: host, port: Self.parsePort(from: payload) ?? Self.defaultPort, generation: generation)
+                    return
+                }
+
+                let error = (payload["errorText"] as? String) ?? (msg["error"] as? String) ?? ""
+                DiagnosticsLog.log("audio", "startStreamOut attempt \(attempt) refused: \(error)")
+                if Self.isUnsupported(error) {
                     self.stop(client: client)
                     client.markRefused(.privateListening)
+                } else if attempt < Self.maxStartAttempts {
+                    self.requestStream(from: client, host: host, parameters: parameters, generation: generation, attempt: attempt + 1)
                 } else {
-                    let detail = rawError.isEmpty ? "The TV gave no reason." : rawError
+                    let detail = error.isEmpty ? "The TV gave no reason." : error
                     self.finishWithError("Private Listening failed: \(detail)", notifyTV: false)
                 }
-                return
             }
+        }
+    }
 
-            let port = Self.parsePort(from: payload) ?? Self.defaultPort
-            self.statusMessage = "Connecting to TV audio..."
-            self.connectTask = Task { [weak self] in
-                try? await Task.sleep(for: Self.initialConnectDelay)
-                guard !Task.isCancelled, let self, generation == self.sessionGeneration else { return }
-                self.startPipelineAttempt(host: host, port: port, generation: generation, attempt: 1)
-            }
+    private func connectToStream(host: String, port: UInt16, generation: Int) {
+        connectTask?.cancel()
+        statusMessage = "Connecting to TV audio..."
+        connectTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.initialConnectDelay)
+            guard !Task.isCancelled, let self, generation == self.sessionGeneration else { return }
+            self.startPipelineAttempt(host: host, port: port, generation: generation, attempt: 1)
         }
     }
 
@@ -116,10 +148,7 @@ final class PrivateListening {
         statusMessage = nil
 
         if shouldNotifyTV, let targetClient, targetClient.status == .connected {
-            targetClient.request(
-                uri: "ssap://com.webos.service.soundshare/stopStreamOut",
-                payload: [:]
-            )
+            Self.requestStop(from: targetClient)
         }
     }
 
@@ -202,14 +231,16 @@ final class PrivateListening {
         statusMessage = message
 
         if shouldNotify, let targetClient, targetClient.status == .connected {
-            targetClient.request(
-                uri: "ssap://com.webos.service.soundshare/stopStreamOut",
-                payload: [:]
-            )
+            Self.requestStop(from: targetClient)
         }
     }
 
     // MARK: - Helpers
+
+    private static func requestStop(from client: WebOSClient) {
+        guard let key = client.clientKey else { return }
+        client.request(uri: "\(service)/stopStreamOut", payload: ["deviceParam": ["key": key]])
+    }
 
     private static func isSSAPError(_ msg: [String: Any], payload: [String: Any]) -> Bool {
         if msg["type"] as? String == "error" {
@@ -235,14 +266,14 @@ final class PrivateListening {
 
     nonisolated static func isUnsupported(_ error: String) -> Bool {
         let lower = error.lowercased()
-        return ["401", "403", "404", "no such service", "not found", "not supported", "unsupported", "permission", "denied", "invalid param"]
+        return ["401", "403", "404", "no such service", "not found", "not supported", "unsupported", "permission", "denied"]
             .contains { lower.contains($0) }
     }
 }
 
 // MARK: - Off-MainActor TCP → PCM Audio Pipeline
 
-private final class PCMStreamPipeline: @unchecked Sendable {
+final class PCMStreamPipeline: @unchecked Sendable {
     private static let sampleRate: Double = 48_000
     private static let channelCount: AVAudioChannelCount = 2
     private static let bytesPerStereoInt16Frame = 4
@@ -496,26 +527,31 @@ private final class PCMStreamPipeline: @unchecked Sendable {
         }
 
         buffer.frameLength = audioFrameCount
-        let leftChannel = channelData[0]
-        let rightChannel = channelData[1]
-        let scale = Self.int16ToFloatScale
-
-        combined.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
-            for frame in 0..<frameCount {
-                let offset = frame * Self.bytesPerStereoInt16Frame
-                let leftBits = UInt16(base[offset]) | (UInt16(base[offset + 1]) << 8)
-                let rightBits = UInt16(base[offset + 2]) | (UInt16(base[offset + 3]) << 8)
-                leftChannel[frame] = Float(Int16(bitPattern: leftBits)) * scale
-                rightChannel[frame] = Float(Int16(bitPattern: rightBits)) * scale
-            }
-        }
+        Self.decode(combined, frameCount: frameCount, left: channelData[0], right: channelData[1])
 
         inFlightBuffers += 1
         playerNode.scheduleBuffer(buffer) { [weak self] in
             self?.queue.async { [weak self] in
                 guard let self else { return }
                 self.inFlightBuffers = max(0, self.inFlightBuffers - 1)
+            }
+        }
+    }
+
+    /// LG TVs send 16-bit stereo samples in big-endian order.
+    static func decode(
+        _ data: Data,
+        frameCount: Int,
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>
+    ) {
+        data.withUnsafeBytes { raw in
+            for frame in 0..<frameCount {
+                let offset = frame * bytesPerStereoInt16Frame
+                let leftBits = UInt16(raw[offset]) << 8 | UInt16(raw[offset + 1])
+                let rightBits = UInt16(raw[offset + 2]) << 8 | UInt16(raw[offset + 3])
+                left[frame] = Float(Int16(bitPattern: leftBits)) * int16ToFloatScale
+                right[frame] = Float(Int16(bitPattern: rightBits)) * int16ToFloatScale
             }
         }
     }

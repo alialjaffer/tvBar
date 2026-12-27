@@ -2,7 +2,8 @@ import Foundation
 
 enum TVFeature: String, Codable, Sendable {
     case settings
-    case privateListening
+    // v0.7.1 saved "privateListening" for TVs that only refused its malformed request.
+    case privateListening = "privateListeningStream"
 
     var refusalNotice: String {
         switch self {

@@ -1366,6 +1366,8 @@ final class WebOSClient {
 
     // MARK: - Client Key Persistence
 
+    var clientKey: String? { loadClientKey(for: ip) }
+
     private func loadClientKey(for ip: String) -> String? {
         ClientKeyStore.shared.key(forIP: ip)
     }

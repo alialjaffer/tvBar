@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Private Listening works: tvBar now asks for the audio in the way LG TVs expect. If v0.7.1 hid the headphones button, it comes back
+
 ## v0.7.1
 
 - The `⌘⇧T` and pointer capture hotkeys now open the panel, and long panels scroll instead of running off the screen

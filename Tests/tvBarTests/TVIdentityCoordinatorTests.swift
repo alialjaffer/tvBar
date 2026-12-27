@@ -61,7 +61,8 @@ struct TVIdentityCoordinatorTests {
     }
 
     @Test func onlyAPermissionErrorCountsAsARefusal() {
-        #expect(PrivateListening.isUnsupported("invalid param inputted"))
+        #expect(PrivateListening.isUnsupported("404 no such service or method"))
+        #expect(!PrivateListening.isUnsupported("client key is not ready from SSG."))
         #expect(!PrivateListening.isUnsupported("500 Application error"))
         #expect(!PrivateListening.isUnsupported(""))
         #expect(WebOSClient.isPermissionError(["type": "error", "error": "401 insufficient permissions"]))

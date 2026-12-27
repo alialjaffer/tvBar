@@ -44,7 +44,8 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
         self.macInputId = try container.decodeIfPresent(String.self, forKey: .macInputId)
         self.uuid = try container.decodeIfPresent(String.self, forKey: .uuid)
         self.tlsCertFingerprint = try container.decodeIfPresent(String.self, forKey: .tlsCertFingerprint)
-        self.refusedFeatures = (try? container.decodeIfPresent(Set<TVFeature>.self, forKey: .refusedFeatures)) ?? []
+        let refused = (try? container.decodeIfPresent([String].self, forKey: .refusedFeatures)) ?? []
+        self.refusedFeatures = Set(refused.compactMap(TVFeature.init(rawValue:)))
     }
 }
 
