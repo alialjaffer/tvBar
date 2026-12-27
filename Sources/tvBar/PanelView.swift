@@ -17,6 +17,9 @@ final class PanelState {
     var showConnectionRow = false
     var showAppsAndInputs = false
     var showMoreKeys = false
+    var showPictureAndSound = false
+    var showCommandPalette = false
+    var commandQuery = ""
     var hoveredID: String?
     var wolMessage: String?
 
@@ -180,6 +183,7 @@ struct PanelView: View {
     @Bindable var favorites: FavoriteAppsStore
     @Bindable var sleepTimer: SleepTimer
     @Bindable var privateListening: PrivateListening
+    @Bindable var sceneStore: SceneStore
 
     private let palette = TVBarPalette.signature
 
@@ -210,6 +214,47 @@ struct PanelView: View {
             get: { Double(client.volume ?? 0) },
             set: { client.setVolume(Int($0.rounded())) }
         )
+    }
+
+    private var backlightBinding: Binding<Double> {
+        Binding(
+            get: { Double(client.backlight ?? 50) },
+            set: { client.setBacklight(Int($0.rounded())) }
+        )
+    }
+
+    private static let pictureModePresets: [(label: String, value: String)] = [
+        ("Cinema", "cinema"),
+        ("Filmmaker", "filmMaker"),
+        ("Game", "game"),
+        ("Vivid", "vivid"),
+        ("Standard", "normal"),
+    ]
+
+    private static let soundModePresets: [(label: String, value: String)] = [
+        ("Standard", "standard"),
+        ("Cinema", "movie"),
+        ("Clear Voice", "news"),
+        ("Music", "music"),
+        ("Game", "game"),
+        ("Sports", "sports"),
+        ("AI Sound Pro", "aiSoundPlus"),
+    ]
+
+    private var pictureModeDisplayLabel: String? {
+        guard let raw = client.pictureMode?.lowercased(), !raw.isEmpty else { return nil }
+        if let match = Self.pictureModePresets.first(where: { $0.value.lowercased() == raw }) {
+            return match.label
+        }
+        return raw.prefix(1).uppercased() + raw.dropFirst()
+    }
+
+    private var soundModeDisplayLabel: String {
+        guard let raw = client.soundMode?.lowercased(), !raw.isEmpty else { return "Default" }
+        if let match = Self.soundModePresets.first(where: { $0.value.lowercased() == raw }) {
+            return match.label
+        }
+        return raw.prefix(1).uppercased() + raw.dropFirst()
     }
 
     private var soundOutputSymbol: String {
@@ -278,6 +323,8 @@ struct PanelView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
             remoteControlsCard
+            scenesStrip
+            pictureAndSoundCard
             appsAndInputsCard
 
             if updates.isAvailable && updates.activity != .installing {
@@ -314,10 +361,18 @@ struct PanelView: View {
         .padding(14)
         .frame(width: 340)
         .background(palette.background)
+        .overlay {
+            if ui.showCommandPalette {
+                commandPaletteOverlay
+                    .transition(.opacity)
+            }
+        }
         .preferredColorScheme(.light)
         .animation(.smooth(duration: 0.18), value: ui.showConnectionRow)
         .animation(.smooth(duration: 0.18), value: ui.showAppsAndInputs)
         .animation(.smooth(duration: 0.18), value: ui.showMoreKeys)
+        .animation(.smooth(duration: 0.18), value: ui.showPictureAndSound)
+        .animation(.smooth(duration: 0.15), value: ui.showCommandPalette)
         .animation(.smooth(duration: 0.18), value: client.isAwaitingPin)
         .animation(.smooth(duration: 0.18), value: powerSync.isEnabled)
         .animation(.smooth(duration: 0.18), value: ui.wolMessage)
@@ -650,7 +705,7 @@ struct PanelView: View {
     private func discoveredTVRow(_ tv: DiscoveredTV) -> some View {
         let hoverKey = "disc-\(tv.id)"
         return Button {
-            connectSavedTV(ip: tv.ip, name: tv.name)
+            connectSavedTV(ip: tv.ip, name: tv.name, uuid: tv.uuid)
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: "plus.circle.fill")
@@ -1042,6 +1097,388 @@ struct PanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
     }
 
+    // MARK: - Scenes & Command Palette
+
+    private var scenesStrip: some View {
+        let isOffline = client.status != .connected
+
+        return HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(sceneStore.scenes) { scene in
+                        let isRunning = sceneStore.runningSceneId == scene.id
+                        let hoverKey = "scene-\(scene.id)"
+                        Button {
+                            sceneStore.run(scene, client: client)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: scene.symbol)
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(scene.name)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 5)
+                        }
+                        .buttonStyle(TactileKeyButtonStyle(
+                            palette: palette,
+                            isHovered: ui.hoveredID == hoverKey,
+                            isAccent: isRunning,
+                            cornerRadius: 8
+                        ))
+                        .onHover { setHover(hoverKey, $0) }
+                        .help(scene.steps.map(\.summary).joined(separator: " · "))
+                    }
+                }
+            }
+            .opacity(isOffline ? 0.45 : 1.0)
+            .disabled(isOffline)
+
+            Button {
+                ui.commandQuery = ""
+                ui.showCommandPalette.toggle()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("⌘K")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+            }
+            .buttonStyle(TactileKeyButtonStyle(
+                palette: palette,
+                isHovered: ui.hoveredID == "cmd-palette",
+                isAccent: ui.showCommandPalette,
+                cornerRadius: 8
+            ))
+            .onHover { setHover("cmd-palette", $0) }
+            .keyboardShortcut("k", modifiers: .command)
+            .help("Open Command Palette (⌘K)")
+            .accessibilityLabel("Command Palette")
+        }
+    }
+
+    private var allCommandActions: [CommandAction] {
+        var items: [CommandAction] = [
+            CommandAction(
+                id: "act.mute",
+                title: client.isMuted ? "Unmute TV" : "Mute TV",
+                subtitle: "Audio",
+                symbol: client.isMuted ? "speaker.wave.2.fill" : "speaker.slash.fill"
+            ) {
+                client.button("MUTE")
+            },
+            CommandAction(
+                id: "act.screen",
+                title: client.isScreenOff ? "Turn Screen On" : "Turn Screen Off",
+                subtitle: "OLED Blanking",
+                symbol: client.isScreenOff ? "sun.max.fill" : "moon.zzz.fill"
+            ) {
+                client.toggleScreen()
+            },
+            CommandAction(
+                id: "act.private-listening",
+                title: privateListening.isActive ? "Stop Private Listening" : "Start Private Listening",
+                subtitle: "Stream TV audio to Mac",
+                symbol: "headphones"
+            ) {
+                privateListening.toggle(client: client)
+            },
+            CommandAction(
+                id: "act.sleep-30",
+                title: sleepTimer.isActive ? "Cancel Sleep Timer" : "Sleep Timer 30m",
+                subtitle: "Timer",
+                symbol: "timer"
+            ) {
+                if sleepTimer.isActive {
+                    sleepTimer.cancel()
+                } else {
+                    sleepTimer.start(minutes: 30, client: client)
+                }
+            },
+            CommandAction(
+                id: "act.reboot",
+                title: "Reboot TV",
+                subtitle: "System",
+                symbol: "arrow.triangle.2.circlepath"
+            ) {
+                client.rebootTV()
+            },
+            CommandAction(
+                id: "act.poweroff",
+                title: "Power Off TV",
+                subtitle: "System",
+                symbol: "power"
+            ) {
+                client.powerOff()
+            },
+        ]
+
+        for scene in sceneStore.scenes {
+            items.append(
+                CommandAction(
+                    id: "scene.\(scene.id)",
+                    title: scene.name,
+                    subtitle: "Scene · \(scene.steps.map(\.summary).joined(separator: ", "))",
+                    symbol: scene.symbol
+                ) {
+                    sceneStore.run(scene, client: client)
+                }
+            )
+        }
+
+        for input in client.inputs {
+            items.append(
+                CommandAction(
+                    id: "input.\(input.id)",
+                    title: input.label,
+                    subtitle: "HDMI Input",
+                    symbol: "cable.connector"
+                ) {
+                    client.switchInput(input.id)
+                }
+            )
+        }
+
+        for app in client.apps {
+            items.append(
+                CommandAction(
+                    id: "app.\(app.id)",
+                    title: app.title,
+                    subtitle: "TV App",
+                    symbol: "square.grid.2x2"
+                ) {
+                    client.launchApp(app.id)
+                }
+            )
+        }
+
+        return items
+    }
+
+    private var filteredCommandActions: [CommandAction] {
+        let q = ui.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return allCommandActions }
+        return allCommandActions.filter { action in
+            action.title.lowercased().contains(q) || action.subtitle.lowercased().contains(q)
+        }
+    }
+
+    private var commandPaletteOverlay: some View {
+        let matches = filteredCommandActions
+
+        return ZStack(alignment: .top) {
+            palette.text.opacity(0.22)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    ui.showCommandPalette = false
+                }
+
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    TextField("Search actions, scenes, apps, inputs…", text: $ui.commandQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.text)
+                        .onSubmit {
+                            if let first = matches.first {
+                                first.run()
+                                ui.showCommandPalette = false
+                            }
+                        }
+                    Button {
+                        ui.showCommandPalette = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.mutedText)
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(palette.background))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.accent.opacity(0.55), lineWidth: 1))
+
+                if matches.isEmpty {
+                    Text("No matching commands")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.mutedText)
+                        .padding(.vertical, 12)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 3) {
+                            ForEach(matches.prefix(12)) { action in
+                                let hoverKey = "cmd-\(action.id)"
+                                Button {
+                                    action.run()
+                                    ui.showCommandPalette = false
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: action.symbol)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(palette.accent)
+                                            .frame(width: 16)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(action.title)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(palette.text)
+                                                .lineLimit(1)
+                                            Text(action.subtitle)
+                                                .font(.system(size: 9.5))
+                                                .foregroundStyle(palette.mutedText)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(ui.hoveredID == hoverKey ? palette.controlHover : Color.clear)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { setHover(hoverKey, $0) }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(palette.card))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(palette.border, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
+            .padding(.horizontal, 12)
+            .padding(.top, 46)
+        }
+    }
+
+    // MARK: - Picture & Sound Presets
+
+    private var pictureAndSoundCard: some View {
+        let isOffline = client.status != .connected
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                ui.showPictureAndSound.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.below.rectangle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                    Text("Picture & Sound")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.text)
+
+                    if let modeLabel = pictureModeDisplayLabel {
+                        Text(modeLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(palette.accent.opacity(0.12)))
+                    }
+
+                    Spacer()
+
+                    Image(systemName: ui.showPictureAndSound ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.mutedText)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if ui.showPictureAndSound {
+                VStack(alignment: .leading, spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(Self.pictureModePresets, id: \.value) { preset in
+                                let isActive = client.pictureMode?.lowercased() == preset.value.lowercased()
+                                let hoverKey = "pic-\(preset.value)"
+                                Button {
+                                    client.setPictureMode(preset.value)
+                                } label: {
+                                    Text(preset.label)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .padding(.horizontal, 8.5)
+                                        .padding(.vertical, 4.5)
+                                }
+                                .buttonStyle(TactileKeyButtonStyle(
+                                    palette: palette,
+                                    isHovered: ui.hoveredID == hoverKey,
+                                    isAccent: isActive,
+                                    cornerRadius: 8
+                                ))
+                                .onHover { setHover(hoverKey, $0) }
+                            }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "sun.max.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.mutedText)
+                        Slider(value: backlightBinding, in: 0...100)
+                            .tint(palette.accent)
+                            .controlSize(.small)
+                        Text("\(client.backlight ?? 50)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.secondaryText)
+                            .contentTransition(.numericText())
+                            .frame(width: 26, alignment: .trailing)
+                    }
+                    .help("OLED Backlight / Brightness")
+
+                    HStack(spacing: 8) {
+                        Label("Sound Mode", systemImage: "waveform.circle")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                        Spacer()
+                        Menu {
+                            ForEach(Self.soundModePresets, id: \.value) { preset in
+                                Button(preset.label) {
+                                    client.setSoundMode(preset.value)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(soundModeDisplayLabel)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.text)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(palette.control))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                }
+                .opacity(isOffline ? 0.45 : 1.0)
+                .disabled(isOffline)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(palette.border, lineWidth: 0.75))
+    }
+
     // MARK: - Apps & Inputs
 
     private var appsAndInputsCard: some View {
@@ -1365,9 +1802,9 @@ struct PanelView: View {
         ui.showConnectionRow = false
     }
 
-    private func connectSavedTV(ip: String, name: String) {
+    private func connectSavedTV(ip: String, name: String, uuid: String? = nil) {
         ui.ipDraft = ip
-        savedTVs.upsert(name: name, ip: ip)
+        savedTVs.upsert(name: name, ip: ip, uuid: uuid)
         client.connect(to: ip)
         ui.showConnectionRow = false
     }

@@ -7,17 +7,21 @@ identity="${SIGN_IDENTITY:--}"
 app=build/tvBar.app
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
 
 folders=()
 for arch in "${archs[@]}"; do
     target=(--configuration release --triple "$arch-apple-macosx14.0")
     ./scripts/swiftpm.sh build "${target[@]}" --product tvBar
+    ./scripts/swiftpm.sh build "${target[@]}" --product tvbar-cli
     folders+=("$(./scripts/swiftpm.sh build "${target[@]}" --show-bin-path)")
 done
 
 lipo -create "${folders[@]/%//tvBar}" -output "$app/Contents/MacOS/tvBar"
 strip -Sx "$app/Contents/MacOS/tvBar"
+lipo -create "${folders[@]/%//tvbar-cli}" -output "$app/Contents/Helpers/tvbar"
+strip -Sx "$app/Contents/Helpers/tvbar"
+chmod +x "$app/Contents/Helpers/tvbar"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 plutil -replace TVBarSourceFolder -string "$PWD" "$app/Contents/Info.plist"
 plutil -replace TVBarSourceCommit -string "$(git rev-parse HEAD 2> /dev/null || true)" "$app/Contents/Info.plist"
@@ -29,6 +33,7 @@ options=(--force --options runtime --sign "$identity")
 if [[ "$identity" != "-" ]]; then
     options+=(--timestamp)
 fi
+codesign "${options[@]}" "$app/Contents/Helpers/tvbar"
 codesign "${options[@]}" "$app"
 codesign --verify --strict --deep "$app"
 echo "Built $app ($(lipo -archs "$app/Contents/MacOS/tvBar"))"

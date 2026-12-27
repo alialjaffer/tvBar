@@ -77,6 +77,9 @@ final class WebOSClient {
     var isMuted = false
     var volume: Int?
     var soundOutput: String?
+    var pictureMode: String?
+    var backlight: Int?
+    var soundMode: String?
     var isExternalAudio: Bool {
         guard volume == nil, let output = soundOutput?.lowercased() else { return false }
         return output.contains("arc")
@@ -456,6 +459,7 @@ final class WebOSClient {
             subscribeKeyboard()
             subscribeAudio()
             subscribeSoundOutput()
+            subscribePictureAndSoundSettings()
             fetchLaunchPoints()
             fetchInputs()
             subscribeForegroundApp()
@@ -522,15 +526,19 @@ final class WebOSClient {
         ])
     }
 
-    func subscribe(uri: String, onEvent: @escaping ([String: Any]) -> Void) {
+    func subscribe(uri: String, payload: [String: Any] = [:], onEvent: @escaping ([String: Any]) -> Void) {
         reqCounter += 1
         let id = "sub_\(reqCounter)"
         callbacks[id] = (true, onEvent)
-        sendJSON([
+        var message: [String: Any] = [
             "id": id,
             "type": "subscribe",
             "uri": uri,
-        ])
+        ]
+        if !payload.isEmpty {
+            message["payload"] = payload
+        }
+        sendJSON(message)
     }
 
     private func reconnectPointerIfNeeded(generation: Int) {
@@ -639,6 +647,38 @@ final class WebOSClient {
             guard let self, let payload = msg["payload"] as? [String: Any] else { return }
             if let output = payload["soundOutput"] as? String, !output.isEmpty {
                 self.soundOutput = output
+            }
+        }
+    }
+
+    private func subscribePictureAndSoundSettings() {
+        subscribe(
+            uri: "ssap://settings/getSystemSettings",
+            payload: ["category": "picture", "keys": ["pictureMode", "backlight"]]
+        ) { [weak self] msg in
+            guard let self,
+                  let payload = msg["payload"] as? [String: Any],
+                  let settings = payload["settings"] as? [String: Any] else { return }
+            if let mode = settings["pictureMode"] as? String, !mode.isEmpty {
+                self.pictureMode = mode
+            }
+            if let level = settings["backlight"] as? Int {
+                self.backlight = level
+            } else if let levelStr = settings["backlight"] as? String,
+                      let level = Int(levelStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                self.backlight = level
+            }
+        }
+
+        subscribe(
+            uri: "ssap://settings/getSystemSettings",
+            payload: ["category": "sound", "keys": ["soundMode"]]
+        ) { [weak self] msg in
+            guard let self,
+                  let payload = msg["payload"] as? [String: Any],
+                  let settings = payload["settings"] as? [String: Any] else { return }
+            if let mode = settings["soundMode"] as? String, !mode.isEmpty {
+                self.soundMode = mode
             }
         }
     }
@@ -795,6 +835,39 @@ final class WebOSClient {
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         request(uri: "ssap://audio/changeSoundOutput", payload: ["output": trimmed])
+    }
+
+    func setPictureMode(_ mode: String) {
+        let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pictureMode = trimmed
+        setSystemSettings(category: "picture", settings: ["pictureMode": trimmed])
+    }
+
+    func setBacklight(_ level: Int) {
+        let clamped = max(0, min(100, level))
+        backlight = clamped
+        setSystemSettings(category: "picture", settings: ["backlight": clamped])
+    }
+
+    func setSoundMode(_ mode: String) {
+        let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        soundMode = trimmed
+        setSystemSettings(category: "sound", settings: ["soundMode": trimmed])
+    }
+
+    private func setSystemSettings(category: String, settings: [String: Any]) {
+        let payload: [String: Any] = [
+            "category": category,
+            "settings": settings,
+        ]
+        request(uri: "ssap://settings/setSystemSettings", payload: payload) { [weak self] msg in
+            guard let self else { return }
+            if Self.isSSAPError(msg) {
+                self.request(uri: "ssap://com.webos.settingsservice/setSystemSettings", payload: payload)
+            }
+        }
     }
 
     func openURL(_ raw: String) {

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1
+
+- Added collapsible Picture & Sound presets with one-click Picture Mode pills (Cinema, Filmmaker, Game, Vivid, Standard), OLED Backlight slider, and Sound Mode picker
+- Added one-click TV Scenes (Movie Night, Gaming, Audio Only) and a `⌘K` Command Palette to search and trigger actions, scenes, apps, and HDMI inputs
+- Added bundled `tvbar` CLI helper (`tvBar.app/Contents/Helpers/tvbar`) for controlling your TV from Terminal, Raycast, Alfred, or Shortcuts
+- Added DHCP UUID Auto-Follow: tvBar stores each discovered TV's SSDP UUID and automatically updates its saved IP, migrates its pairing key, and reconnects if your router reassigns its IP address
+- Made Mac sleep sync dark-wake and reboot-safe: TV wake now triggers on display wake (`screensDidWakeNotification`) instead of background Power Nap dark wakes, and shutdown/reboot (`willPowerOffNotification`) cancels sleep sync cleanly
+
 ## v0.6.0
 
 - You can install tvBar with Homebrew: `brew install alialjaffer/tap/tvbar`

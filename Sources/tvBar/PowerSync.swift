@@ -40,7 +40,13 @@ final class PowerSync {
     nonisolated(unsafe) private var sleepObserver: NSObjectProtocol?
 
     @ObservationIgnored
-    nonisolated(unsafe) private var wakeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var screensWakeObserver: NSObjectProtocol?
+
+    @ObservationIgnored
+    nonisolated(unsafe) private var powerOffObserver: NSObjectProtocol?
+
+    @ObservationIgnored
+    private var isPoweringOff = false
 
     @ObservationIgnored
     nonisolated(unsafe) private var wakeReconnectTask: Task<Void, Never>?
@@ -62,8 +68,11 @@ final class PowerSync {
         if let sleepObserver {
             center.removeObserver(sleepObserver)
         }
-        if let wakeObserver {
-            center.removeObserver(wakeObserver)
+        if let screensWakeObserver {
+            center.removeObserver(screensWakeObserver)
+        }
+        if let powerOffObserver {
+            center.removeObserver(powerOffObserver)
         }
     }
 
@@ -79,9 +88,13 @@ final class PowerSync {
             center.removeObserver(sleepObserver)
             self.sleepObserver = nil
         }
-        if let wakeObserver {
-            center.removeObserver(wakeObserver)
-            self.wakeObserver = nil
+        if let screensWakeObserver {
+            center.removeObserver(screensWakeObserver)
+            self.screensWakeObserver = nil
+        }
+        if let powerOffObserver {
+            center.removeObserver(powerOffObserver)
+            self.powerOffObserver = nil
         }
 
         sleepObserver = center.addObserver(
@@ -94,21 +107,39 @@ final class PowerSync {
             }
         }
 
-        wakeObserver = center.addObserver(
-            forName: NSWorkspace.didWakeNotification,
+        // Observe display wake rather than didWakeNotification so background
+        // Power Nap dark wakes do not turn the TV on unexpectedly.
+        screensWakeObserver = center.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.handleDidWake()
+                self?.handleScreensDidWake()
             }
         }
+
+        powerOffObserver = center.addObserver(
+            forName: NSWorkspace.willPowerOffNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleWillPowerOff()
+            }
+        }
+    }
+
+    private func handleWillPowerOff() {
+        isPoweringOff = true
+        wakeReconnectTask?.cancel()
+        wakeReconnectTask = nil
     }
 
     private func handleWillSleep() {
         wakeReconnectTask?.cancel()
         wakeReconnectTask = nil
-        guard isEnabled, let client else { return }
+        guard !isPoweringOff, isEnabled, let client else { return }
 
         if onlySleepOnMacInput,
            let savedTV = savedTVs?.savedTVs.first(where: { $0.ip == client.ip }),
@@ -138,8 +169,8 @@ final class PowerSync {
         return false
     }
 
-    private func handleDidWake() {
-        guard isEnabled, let client, let savedTVs else { return }
+    private func handleScreensDidWake() {
+        guard !isPoweringOff, isEnabled, let client, let savedTVs else { return }
         let activeIP = client.ip
         let savedTV = savedTVs.savedTVs.first(where: { $0.ip == activeIP })
         let mac = savedTV?.macAddress.flatMap { $0.isEmpty ? nil : $0 }

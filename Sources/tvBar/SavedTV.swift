@@ -8,6 +8,7 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
     var macAddress: String?
     var lastConnected: Date?
     var macInputId: String?
+    var uuid: String?
 
     init(
         id: String? = nil,
@@ -15,7 +16,8 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
         ip: String,
         macAddress: String? = nil,
         lastConnected: Date? = nil,
-        macInputId: String? = nil
+        macInputId: String? = nil,
+        uuid: String? = nil
     ) {
         self.id = id ?? ip
         self.name = name
@@ -23,6 +25,7 @@ struct SavedTV: Codable, Identifiable, Equatable, Sendable {
         self.macAddress = macAddress
         self.lastConnected = lastConnected
         self.macInputId = macInputId
+        self.uuid = uuid
     }
 }
 
@@ -42,13 +45,15 @@ final class SavedTVStore {
         load()
     }
 
-    func upsert(name: String, ip: String, macAddress: String? = nil) {
+    func upsert(name: String, ip: String, macAddress: String? = nil, uuid: String? = nil) {
         let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedIP.isEmpty else { return }
 
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedMAC = macAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedMAC = (trimmedMAC?.isEmpty == false) ? trimmedMAC : nil
+        let trimmedUUID = uuid?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedUUID = (trimmedUUID?.isEmpty == false) ? trimmedUUID : nil
 
         if let index = savedTVs.firstIndex(where: { $0.ip == trimmedIP }) {
             if !trimmedName.isEmpty {
@@ -56,6 +61,9 @@ final class SavedTVStore {
             }
             if let normalizedMAC {
                 savedTVs[index].macAddress = normalizedMAC
+            }
+            if let normalizedUUID {
+                savedTVs[index].uuid = normalizedUUID
             }
         } else {
             let displayName = trimmedName.isEmpty ? "LG TV (\(trimmedIP))" : trimmedName
@@ -65,13 +73,53 @@ final class SavedTVStore {
                     name: displayName,
                     ip: trimmedIP,
                     macAddress: normalizedMAC,
-                    lastConnected: nil
+                    lastConnected: nil,
+                    uuid: normalizedUUID
                 )
             )
         }
 
         sortTVs()
         save()
+    }
+
+    func updateUUID(_ uuid: String, forIP ip: String) {
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedUUID = uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmedIP.isEmpty, !normalizedUUID.isEmpty else { return }
+        guard let index = savedTVs.firstIndex(where: { $0.ip == trimmedIP }) else { return }
+        guard savedTVs[index].uuid?.lowercased() != normalizedUUID else { return }
+        savedTVs[index].uuid = normalizedUUID
+        save()
+    }
+
+    @discardableResult
+    func resolveOrUpdateIP(uuid: String, newIP: String) -> (oldIP: String, updated: Bool)? {
+        let normalizedUUID = uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmedNewIP = newIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedUUID.isEmpty, !trimmedNewIP.isEmpty else { return nil }
+
+        guard let index = savedTVs.firstIndex(where: { $0.uuid?.lowercased() == normalizedUUID }) else {
+            return nil
+        }
+
+        let oldIP = savedTVs[index].ip
+        guard oldIP != trimmedNewIP else {
+            return (oldIP: oldIP, updated: false)
+        }
+
+        savedTVs[index].ip = trimmedNewIP
+        migrateClientKey(from: oldIP, to: trimmedNewIP)
+        save()
+        return (oldIP: oldIP, updated: true)
+    }
+
+    private func migrateClientKey(from oldIP: String, to newIP: String) {
+        var dict = defaults.dictionary(forKey: "tvbar.clientKeys") as? [String: String] ?? [:]
+        if let existingKey = dict[oldIP], dict[newIP] == nil {
+            dict[newIP] = existingKey
+            defaults.set(dict, forKey: "tvbar.clientKeys")
+        }
     }
 
     func updateMAC(_ macAddress: String, forIP ip: String) {

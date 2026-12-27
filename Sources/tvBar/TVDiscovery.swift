@@ -6,11 +6,20 @@ struct DiscoveredTV: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let ip: String
+    let uuid: String?
+
+    init(id: String, name: String, ip: String, uuid: String? = nil) {
+        self.id = id
+        self.name = name
+        self.ip = ip
+        self.uuid = uuid
+    }
 }
 
 private struct SSDPCandidate: Sendable {
     let ip: String
     let location: URL?
+    let uuid: String?
 }
 
 @MainActor
@@ -21,6 +30,17 @@ final class TVDiscovery {
 
     @ObservationIgnored
     private var scanTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private weak var savedTVs: SavedTVStore?
+
+    @ObservationIgnored
+    private weak var client: WebOSClient?
+
+    func attach(savedTVs: SavedTVStore, client: WebOSClient) {
+        self.savedTVs = savedTVs
+        self.client = client
+    }
 
     func scan() {
         scanTask?.cancel()
@@ -39,9 +59,11 @@ final class TVDiscovery {
                 DiscoveredTV(
                     id: candidate.ip,
                     name: "LG TV (\(candidate.ip))",
-                    ip: candidate.ip
+                    ip: candidate.ip,
+                    uuid: candidate.uuid
                 )
             }
+            self.reconcileDHCP(with: self.discovered)
 
             // Asynchronously enrich each TV with its device XML <friendlyName>.
             let resolved = await withTaskGroup(of: DiscoveredTV.self) { group in
@@ -52,7 +74,8 @@ final class TVDiscovery {
                         return DiscoveredTV(
                             id: candidate.ip,
                             name: displayName,
-                            ip: candidate.ip
+                            ip: candidate.ip,
+                            uuid: candidate.uuid
                         )
                     }
                 }
@@ -69,7 +92,22 @@ final class TVDiscovery {
             self.discovered = resolved.sorted {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
+            self.reconcileDHCP(with: self.discovered)
             self.isScanning = false
+        }
+    }
+
+    private func reconcileDHCP(with discoveredTVs: [DiscoveredTV]) {
+        guard let savedTVs else { return }
+        for tv in discoveredTVs {
+            guard let uuid = tv.uuid, !uuid.isEmpty else { continue }
+            if let resolution = savedTVs.resolveOrUpdateIP(uuid: uuid, newIP: tv.ip) {
+                if resolution.updated, let client, client.ip == resolution.oldIP {
+                    client.connect(to: tv.ip)
+                }
+            } else if savedTVs.savedTV(forIP: tv.ip) != nil {
+                savedTVs.updateUUID(uuid, forIP: tv.ip)
+            }
         }
     }
 
@@ -171,16 +209,20 @@ final class TVDiscovery {
 
             let locationString = headerValue(named: "location", in: responseText)
             let locationURL = locationString.flatMap { URL(string: $0) }
+            let usn = headerValue(named: "usn", in: responseText)
+            let uuid = parseUUID(fromUSN: usn)
             let ip = locationURL?.host ?? ipString(from: &senderAddr)
 
             guard let ip, !ip.isEmpty else { continue }
 
             if let existing = candidatesByIP[ip] {
-                if existing.location == nil, let locationURL {
-                    candidatesByIP[ip] = SSDPCandidate(ip: ip, location: locationURL)
-                }
+                candidatesByIP[ip] = SSDPCandidate(
+                    ip: ip,
+                    location: existing.location ?? locationURL,
+                    uuid: existing.uuid ?? uuid
+                )
             } else {
-                candidatesByIP[ip] = SSDPCandidate(ip: ip, location: locationURL)
+                candidatesByIP[ip] = SSDPCandidate(ip: ip, location: locationURL, uuid: uuid)
             }
         }
 
@@ -284,6 +326,23 @@ final class TVDiscovery {
             "lg smart",
         ]
         return markers.contains { lower.contains($0) }
+    }
+
+    nonisolated private static func parseUUID(fromUSN usn: String?) -> String? {
+        guard let usn else { return nil }
+        let trimmed = usn.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        guard let range = lower.range(of: "uuid:") else { return nil }
+        let remainder = lower[range.upperBound...]
+        let token: Substring
+        if let separator = remainder.range(of: "::") {
+            token = remainder[..<separator.lowerBound]
+        } else {
+            token = remainder
+        }
+        let cleaned = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     nonisolated private static func headerValue(named name: String, in response: String) -> String? {
